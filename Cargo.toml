@@ -1,0 +1,22 @@
+[package]
+name = "pnjet"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/moradology/pnjet"
+description = "Fast, bounded PNG encoder and decoder with SIMD row filtering and libdeflater/zlib-rs backends"
+keywords = ["png", "image", "codec", "compression", "simd"]
+categories = ["compression", "multimedia::images"]
+
+[features]
+default = ["c-codecs"]
+c-codecs = ["dep:libdeflater"]
+
+[dependencies]
+bytes = "1"
+crc32fast = "1"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+libdeflater = { version = "1.26", optional = true }
