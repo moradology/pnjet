@@ -1,4 +1,4 @@
-//! Fast, bounded PNG encoder and decoder with SIMD row filtering.
+#![doc = include_str!("../README.md")]
 
 use std::fmt;
 use std::io::Read;
