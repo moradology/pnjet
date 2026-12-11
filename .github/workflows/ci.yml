@@ -24,7 +24,33 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --all-targets
-      - run: cargo test --no-default-features --all-targets
-      - run: cargo test --doc
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --all-targets
+      - run: cargo test --locked --no-default-features --all-targets
+      - run: cargo test --locked --doc
+
+  release-checks:
+    runs-on: thales
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - run: cargo check --locked --lib --target wasm32-unknown-unknown
+      - run: cargo doc --locked --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - run: cargo package --locked
+      - name: Check packaged documentation and licenses
+        run: |
+          cargo package --locked --list > "$RUNNER_TEMP/contents.txt"
+          for file in README.md LICENSE-MIT LICENSE-APACHE; do
+            grep -Fx "$file" "$RUNNER_TEMP/contents.txt"
+          done
+
+  msrv:
+    runs-on: thales
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - run: cargo check --locked --lib
