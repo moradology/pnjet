@@ -348,7 +348,7 @@ fn encode_png_direct(
     }
 }
 
-#[cfg(any(not(feature = "c-codecs"), target_arch = "wasm32", test))]
+#[cfg(any(target_arch = "wasm32", test))]
 #[inline]
 fn adler32_slice(data: &[u8]) -> u32 {
     // Adler-32 checksum (mod 65521 deferred every 5552 bytes; max s2 before mod fits in u32).
@@ -366,13 +366,13 @@ fn adler32_slice(data: &[u8]) -> u32 {
     (s2 << 16) | s1
 }
 
-#[cfg(any(not(feature = "c-codecs"), target_arch = "wasm32", test))]
+#[cfg(any(target_arch = "wasm32", test))]
 struct HeaderCursor<'a> {
     dst: &'a mut [u8],
     pos: usize,
 }
 
-#[cfg(any(not(feature = "c-codecs"), target_arch = "wasm32", test))]
+#[cfg(any(target_arch = "wasm32", test))]
 impl HeaderCursor<'_> {
     #[inline(always)]
     fn push_bytes(&mut self, bytes: &[u8]) {
@@ -396,7 +396,7 @@ impl HeaderCursor<'_> {
 /// RFC 1950 / RFC 1951 stored-block PNG **in-place** inside `buf` (`0` extra heap allocations when
 /// `buf.capacity() >= stored_png_exact_len(header_len, filtered_len)` and `0` `unsafe` code).
 /// Outlined and non-generic on `wasm32` so all PNG encoders share one codegen site.
-#[cfg(any(not(feature = "c-codecs"), target_arch = "wasm32", test))]
+#[cfg(any(target_arch = "wasm32", test))]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn frame_png_stored_in_place(
     ihdr: &[u8; 13],
@@ -469,7 +469,7 @@ fn frame_png_stored_in_place(
     debug_assert_eq!(zlib_end + 16, exact_len);
 }
 
-#[cfg(any(not(feature = "c-codecs"), target_arch = "wasm32", test))]
+#[cfg(any(target_arch = "wasm32", test))]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn encode_png_stored_from_scratch(
     ihdr: &[u8; 13],
@@ -515,7 +515,7 @@ fn encode_png_stored_from_scratch(
 
 /// Append an RFC 1950 / RFC 1951 uncompressed (stored-block) zlib stream for `data` directly into
 /// `out` with zero intermediate heap allocations.
-#[cfg(any(not(feature = "c-codecs"), target_arch = "wasm32", test))]
+#[cfg(any(target_arch = "wasm32", test))]
 fn write_zlib_stored(out: &mut Vec<u8>, data: &[u8]) {
     // Zlib header: CMF = 0x78 (deflate, 32 KiB window), FLG = 0x01 ((0x7801 % 31) == 0).
     out.extend_from_slice(&[0x78, 0x01]);

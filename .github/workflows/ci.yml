@@ -26,6 +26,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --all-targets
+      # Native tests also compile the WASM pool through cfg(test). Check the standalone library separately.
+      - run: cargo check --locked --lib --no-default-features
       - run: cargo test --locked --no-default-features --all-targets
       - run: cargo test --locked --doc
 
