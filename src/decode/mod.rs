@@ -388,12 +388,32 @@ fn unfilter_scanline(filter: u8, row: &mut [u8], prev: &[u8], bpp: usize) -> Res
     }
 }
 
+/// Read dimensions from a PNG prefix of at least 29 bytes (through the IHDR
+/// payload). Check the header CRC when all 33 bytes are present. Later chunks
+/// are only checked by the full decoder.
 pub fn dimensions(src: &[u8]) -> Result<(u32, u32), Error> {
-    let header = src
-        .get(16..29)
-        .ok_or_else(|| Error::Png("missing IHDR".into()))?;
-    let ihdr = validate_ihdr(header)?;
+    let ihdr = read_ihdr(src)?;
     Ok((ihdr.width, ihdr.height))
+}
+
+fn read_ihdr(src: &[u8]) -> Result<Ihdr, Error> {
+    let Some(prefix) = src.first_chunk::<29>() else {
+        return Err(Error::Png("truncated PNG header".into()));
+    };
+    if prefix[..8] != PNG_SIG {
+        return Err(Error::Png("invalid PNG signature".into()));
+    }
+    if prefix[8..12] != 13u32.to_be_bytes() || &prefix[12..16] != b"IHDR" {
+        return Err(Error::Png(
+            "expected 13-byte IHDR as first PNG chunk".into(),
+        ));
+    }
+    if let Some(crc) = src[29..].first_chunk::<4>()
+        && crc32fast::hash(&prefix[12..]) != u32::from_be_bytes(*crc)
+    {
+        return Err(Error::Png("PNG CRC mismatch in chunk IHDR".into()));
+    }
+    validate_ihdr(&prefix[16..])
 }
 
 fn validate_ihdr(data: &[u8]) -> Result<Ihdr, Error> {
@@ -497,9 +517,10 @@ fn next_chunk<'a>(chunks: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8]), Error> 
 
 /// Decode a PNG payload into a compact [`DecodedImage`] (`1` Gray, `3` RGB, or `4` RGBA channels).
 pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
-    if src.len() < PNG_SIG.len() || src[..8] != PNG_SIG {
-        return Err(Error::Png("invalid PNG signature".into()));
-    }
+    let ihdr = read_ihdr(src)?;
+    let mut chunks = src
+        .get(33..)
+        .ok_or_else(|| Error::Png("truncated IHDR CRC".into()))?;
 
     enum IdatState<'a> {
         Before,
@@ -507,12 +528,6 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
         Closed(Cow<'a, [u8]>),
     }
 
-    let mut chunks = &src[8..];
-    let (kind, payload) = next_chunk(&mut chunks)?;
-    if kind != b"IHDR" {
-        return Err(Error::Png("first PNG chunk must be IHDR".into()));
-    }
-    let ihdr = validate_ihdr(payload)?;
     let mut palette: Option<Vec<[u8; 3]>> = None;
     let mut trns = None;
     let mut state = IdatState::Before;
@@ -567,6 +582,12 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
                 IdatState::Reading(data) | IdatState::Closed(data) => break data,
                 IdatState::Before => return Err(Error::Png("PNG missing IDAT chunk".into())),
             },
+            _ if kind[0] & 0x20 == 0 => {
+                return Err(Error::Png(format!(
+                    "unsupported critical PNG chunk {}",
+                    String::from_utf8_lossy(kind)
+                )));
+            }
             _ => {
                 if let IdatState::Reading(data) = state {
                     state = IdatState::Closed(data);
@@ -858,3 +879,6 @@ pub fn decode_png_rgba(src: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
 
 #[cfg(test)]
 mod unfilter_tests;
+
+#[cfg(test)]
+mod framing_tests;
