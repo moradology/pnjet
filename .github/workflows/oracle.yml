@@ -1,0 +1,35 @@
+name: Oracle
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  differential:
+    runs-on: thales
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - run: uv run --no-project --python 3.12 oracle/check.py
+  release-check:
+    name: Verify release candidate
+    needs: differential
+    if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: thales
+    permissions:
+      contents: read
+    steps:
+      - name: Require a successful differential oracle on this revision
+        env:
+          RESULT: ${{ needs.differential.result }}
+        run: test "$RESULT" = success
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify the registry package without publishing
+        run: cargo publish --dry-run --locked
