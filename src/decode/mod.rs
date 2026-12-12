@@ -1,5 +1,5 @@
 #![allow(clippy::chunks_exact_to_as_chunks)]
-//! Pure-Rust bounded PNG decoder backed by `libdeflater` (`inflate_to_vec`) and `crc32fast`.
+//! Bounded PNG decoder using flate2 with zlib-rs for inflation and crc32fast for chunk CRCs.
 //!
 //! Supports 1/2/4/8/16-bit Grayscale, RGB, Indexed (`PLTE` + `tRNS`), GrayAlpha, and RGBA
 //! (both non-interlaced and Adam7 interlaced), enforcing `MAX_DECODED_BYTES` before
