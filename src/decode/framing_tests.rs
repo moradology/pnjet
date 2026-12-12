@@ -25,21 +25,24 @@ fn dimensions_checks_framing_and_accepts_a_header_prefix() {
 #[test]
 fn only_unknown_ancillary_chunks_can_be_skipped() {
     let png = encode_filtered_png(1, 1, 0, &[0, 42]);
-    let insert = |kind: &[u8; 4]| {
-        let mut data = png[..33].to_vec();
+    let insert = |at: usize, kind: &[u8; 4]| {
+        let mut data = png[..at].to_vec();
         data.extend_from_slice(&0u32.to_be_bytes());
         data.extend_from_slice(kind);
         data.extend_from_slice(&crc32fast::hash(kind).to_be_bytes());
-        data.extend_from_slice(&png[33..]);
+        data.extend_from_slice(&png[at..]);
         data
     };
-    assert_eq!(decode_png_image(&insert(b"aBCD")).unwrap().pixels, [42]);
-    let bad = insert(b"ABCD");
-    assert!(
-        decode_png_image(&bad)
-            .unwrap_err()
-            .to_string()
-            .contains("ABCD")
-    );
-    assert!(decode_png_rgba(&bad).is_err());
+    // Immediately after IHDR and immediately before the 12-byte IEND.
+    for at in [33, png.len() - 12] {
+        assert_eq!(decode_png_image(&insert(at, b"aBCD")).unwrap().pixels, [42]);
+        let bad = insert(at, b"ABCD");
+        assert!(
+            decode_png_image(&bad)
+                .unwrap_err()
+                .to_string()
+                .contains("ABCD")
+        );
+        assert!(decode_png_rgba(&bad).is_err());
+    }
 }
