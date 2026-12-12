@@ -7,6 +7,7 @@ switching, decide the IDAT trailing-data policy and measure peak memory on
 large malformed inputs. The fixed-buffer candidates allocate the entire
 expected output (up to 256 MiB) even for an invalid stream.
 
+Install the WASM target with `rustup target add wasm32-unknown-unknown`.
 Run `uv run --python 3.12 benchmarks/compare.py ../blosc-decode` from pnjet.
 This builds disposable copies, replacing only the inflater. Results below
 use pnjet 05d75e3, blosc-decode 8f6035c (std + zlib, no SIMD), libdeflater
@@ -29,8 +30,7 @@ means identical random rows. Noise uses independent seeded samples.
 |511×513|Noise|8|509354|452750|458041|
 |511×513|Noise|16|1819083|1531125|1623521|
 
-libdeflater beat stock in 56/56 cases and Blosc in 43/56 (each compared
-with stock). Median paired elapsed time ratios were 0.79 and 0.88.
+libdeflater beat stock in 56/56 cases. Blosc beat stock in 43/56 cases. Median paired elapsed time ratios were 0.79 and 0.88.
 These compare complete implementations, including different output
 allocation strategies. A stripped release LTO cdylib exporting decode only
 measured 351360 / 318448 / 318384 native bytes in table order. Scalar
