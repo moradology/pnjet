@@ -953,7 +953,15 @@ pub fn encode_indexed_png_from_scratch(
 }
 
 /// Pre-encoded static transparent RGBA8 PNG for instant `<200ns` empty/nodata tile responses.
+///
+/// # Panics
+///
+/// Panics if `size == 0` (ISO/IEC 15948 §11.2.2 forbids zero-dimension PNG images).
 pub fn empty_transparent_png(size: u32) -> Bytes {
+    assert!(
+        size > 0,
+        "empty_transparent_png requires size > 0 (ISO/IEC 15948 forbids 0x0 PNGs)"
+    );
     let build_exact = |dim: u32| -> Bytes {
         let raw = vec![0u8; (dim as usize) * (1 + (dim as usize) * 4)];
         let mut out = Vec::new();
@@ -1348,5 +1356,29 @@ mod filter_sub_tests {
     #[should_panic(expected = "exceeds 31-bit limit")]
     fn chunk_len_bytes_rejects_above_31bit_limit() {
         let _ = chunk_len_bytes(crate::MAX_PNG_CHUNK_LEN + 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "size > 0")]
+    fn empty_transparent_png_rejects_zero_size() {
+        let _ = empty_transparent_png(0);
+    }
+
+    #[test]
+    fn empty_transparent_png_roundtrips_valid_sizes() {
+        for size in [1u32, 16, 256, 512] {
+            let png = empty_transparent_png(size);
+            let decoded = crate::decode_png_image(&png)
+                .unwrap_or_else(|e| panic!("empty_transparent_png({size}) failed to decode: {e}"));
+            assert_eq!(
+                (decoded.width, decoded.height, decoded.channels),
+                (size, size, 4)
+            );
+            assert_eq!(decoded.pixels.len(), (size as usize) * (size as usize) * 4);
+            assert!(
+                decoded.pixels.iter().all(|&b| b == 0),
+                "empty_transparent_png({size}) must be fully transparent"
+            );
+        }
     }
 }
