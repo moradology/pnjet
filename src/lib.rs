@@ -53,7 +53,7 @@ impl std::error::Error for Error {}
 
 /// Inflate a zlib-wrapped PNG `IDAT` stream into a newly allocated buffer, capped at `max_bytes`.
 pub(crate) fn inflate_zlib(src: &[u8], max_bytes: usize) -> Result<Vec<u8>, Error> {
-    let mut dec = flate2::read::ZlibDecoder::new(src);
+    let mut dec = flate2::bufread::ZlibDecoder::new(src);
     let mut out = Vec::new();
     let cap = (max_bytes as u64).saturating_add(1);
     dec.by_ref()
@@ -63,6 +63,13 @@ pub(crate) fn inflate_zlib(src: &[u8], max_bytes: usize) -> Result<Vec<u8>, Erro
     if out.len() > max_bytes {
         return Err(Error::Png(format!(
             "PNG inflated data exceeds {max_bytes}-byte limit"
+        )));
+    }
+    let consumed = dec.total_in();
+    if consumed != src.len() as u64 {
+        return Err(Error::Png(format!(
+            "PNG IDAT has {} trailing byte(s) after zlib stream",
+            (src.len() as u64).saturating_sub(consumed)
         )));
     }
     Ok(out)
