@@ -497,7 +497,13 @@ fn next_chunk<'a>(chunks: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8]), Error> 
     let Some((len, rest)) = chunks.split_first_chunk::<4>() else {
         return Err(Error::Png("truncated PNG stream (missing IEND)".into()));
     };
-    let len = u32::from_be_bytes(*len) as usize;
+    let raw_len = u32::from_be_bytes(*len);
+    if raw_len > crate::MAX_PNG_CHUNK_LEN as u32 {
+        return Err(Error::Png(
+            "PNG chunk length exceeds 31-bit limit (2^31 - 1)".into(),
+        ));
+    }
+    let len = raw_len as usize;
     let truncated = || Error::Png("truncated PNG chunk".into());
     let (kind, rest) = rest.split_at_checked(4).ok_or_else(truncated)?;
     if !kind.iter().all(u8::is_ascii_alphabetic) {
