@@ -46,3 +46,23 @@ fn only_unknown_ancillary_chunks_can_be_skipped() {
         assert!(decode_png_rgba(&bad).is_err());
     }
 }
+
+#[test]
+fn rejects_non_alphabetic_chunk_types_and_nonempty_iend() {
+    let png = encode_filtered_png(1, 1, 0, &[0, 42]);
+    for bad_kind in [b"t\x00\x00\x00", b" abc", b"t123"] {
+        let mut data = png[..33].to_vec();
+        data.extend_from_slice(&0u32.to_be_bytes());
+        data.extend_from_slice(bad_kind);
+        data.extend_from_slice(&crc32fast::hash(bad_kind).to_be_bytes());
+        data.extend_from_slice(&png[33..]);
+        assert!(decode_png_image(&data).is_err());
+    }
+
+    let mut bad_iend = png[..png.len() - 12].to_vec();
+    bad_iend.extend_from_slice(&4u32.to_be_bytes());
+    bad_iend.extend_from_slice(b"IEND");
+    bad_iend.extend_from_slice(b"ABCD");
+    bad_iend.extend_from_slice(&crc32fast::hash(b"IENDABCD").to_be_bytes());
+    assert!(decode_png_image(&bad_iend).is_err());
+}

@@ -500,6 +500,11 @@ fn next_chunk<'a>(chunks: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8]), Error> 
     let len = u32::from_be_bytes(*len) as usize;
     let truncated = || Error::Png("truncated PNG chunk".into());
     let (kind, rest) = rest.split_at_checked(4).ok_or_else(truncated)?;
+    if !kind.iter().all(u8::is_ascii_alphabetic) {
+        return Err(Error::Png(
+            "invalid PNG chunk type (must be 4 ASCII letters)".into(),
+        ));
+    }
     let (payload, rest) = rest.split_at_checked(len).ok_or_else(truncated)?;
     let (crc, rest) = rest.split_first_chunk::<4>().ok_or_else(truncated)?;
     let mut hasher = crc32fast::Hasher::new();
@@ -561,7 +566,12 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
                 IdatState::Closed(_) => {
                     return Err(Error::Png("non-consecutive IDAT chunks".into()));
                 }
-                IdatState::Before => state = IdatState::Reading(Cow::Borrowed(payload)),
+                IdatState::Before => {
+                    if payload.len() > MAX_DECODED_BYTES {
+                        return Err(Error::Png("compressed IDAT exceeds tile limit".into()));
+                    }
+                    state = IdatState::Reading(Cow::Borrowed(payload));
+                }
                 IdatState::Reading(data) => {
                     let total = data.len().saturating_add(payload.len());
                     if total > MAX_DECODED_BYTES {
@@ -578,10 +588,15 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
                     }
                 }
             },
-            b"IEND" => match state {
-                IdatState::Reading(data) | IdatState::Closed(data) => break data,
-                IdatState::Before => return Err(Error::Png("PNG missing IDAT chunk".into())),
-            },
+            b"IEND" => {
+                if !payload.is_empty() {
+                    return Err(Error::Png("non-empty IEND chunk".into()));
+                }
+                match state {
+                    IdatState::Reading(data) | IdatState::Closed(data) => break data,
+                    IdatState::Before => return Err(Error::Png("PNG missing IDAT chunk".into())),
+                }
+            }
             _ if kind[0] & 0x20 == 0 => {
                 return Err(Error::Png(format!(
                     "unsupported critical PNG chunk {}",
