@@ -66,3 +66,28 @@ fn rejects_non_alphabetic_chunk_types_and_nonempty_iend() {
     bad_iend.extend_from_slice(&crc32fast::hash(b"IENDABCD").to_be_bytes());
     assert!(decode_png_image(&bad_iend).is_err());
 }
+
+#[test]
+fn rejects_chunk_lengths_above_31bit_png_limit() {
+    let png = encode_filtered_png(1, 1, 0, &[0, 42]);
+    for bad_len in [0x8000_0000u32, 0xFFFF_FFFFu32] {
+        let mut data = png[..33].to_vec();
+        data.extend_from_slice(&bad_len.to_be_bytes());
+        data.extend_from_slice(b"tEXt");
+        let err = decode_png_image(&data).unwrap_err().to_string();
+        assert!(
+            err.contains("31-bit limit"),
+            "expected 31-bit limit error for {bad_len:#x}, got: {err}"
+        );
+    }
+
+    // Max legal 31-bit length on a short buffer still reports truncation rather than limit error.
+    let mut truncated = png[..33].to_vec();
+    truncated.extend_from_slice(&0x7FFF_FFFFu32.to_be_bytes());
+    truncated.extend_from_slice(b"tEXt");
+    let err = decode_png_image(&truncated).unwrap_err().to_string();
+    assert!(
+        err.contains("truncated PNG chunk"),
+        "expected truncated PNG chunk for 0x7FFF_FFFF, got: {err}"
+    );
+}

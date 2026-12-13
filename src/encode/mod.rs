@@ -153,14 +153,81 @@ pub fn prepare_png_scratch(scratch: &mut Vec<u8>, filtered_len: usize) {
 }
 
 #[inline(always)]
+fn chunk_len_bytes(len: usize) -> [u8; 4] {
+    assert!(
+        len <= crate::MAX_PNG_CHUNK_LEN,
+        "PNG chunk length {len} exceeds 31-bit limit ({})",
+        crate::MAX_PNG_CHUNK_LEN
+    );
+    (len as u32).to_be_bytes()
+}
+
+#[inline(always)]
 fn write_chunk(out: &mut Vec<u8>, chunk_type: [u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(&chunk_len_bytes(data.len()));
     out.extend_from_slice(&chunk_type);
     out.extend_from_slice(data);
     let mut hasher = crc32fast::Hasher::new();
     hasher.update(&chunk_type);
     hasher.update(data);
     out.extend_from_slice(&hasher.finalize().to_be_bytes());
+}
+
+/// Finalize an `IDAT` payload written immediately after the 8-byte placeholder header at
+/// `out[idat_hdr..idat_hdr + 8]`, splitting across consecutive `IDAT` chunks if it exceeds
+/// `max_chunk_len`, and append `IEND`.
+#[inline]
+fn finalize_idat_chunks_with_limit(out: &mut Vec<u8>, idat_hdr: usize, max_chunk_len: usize) {
+    assert!(
+        (1..=crate::MAX_PNG_CHUNK_LEN).contains(&max_chunk_len),
+        "invalid PNG IDAT chunk limit {max_chunk_len}"
+    );
+    let data_start = idat_hdr + 8;
+    assert!(out.len() >= data_start);
+    let written = out.len() - data_start;
+    if written <= max_chunk_len {
+        out[idat_hdr..idat_hdr + 4].copy_from_slice(&chunk_len_bytes(written));
+        let crc = crc32fast::hash(&out[idat_hdr + 4..data_start + written]);
+        out.extend_from_slice(&crc.to_be_bytes());
+        out.extend_from_slice(&PNG_IEND);
+        return;
+    }
+
+    let num_chunks = written.div_ceil(max_chunk_len);
+    #[allow(clippy::expect_used)]
+    let extra = (num_chunks - 1)
+        .checked_mul(12)
+        .and_then(|n| n.checked_add(4))
+        .expect("PNG IDAT framing length overflow");
+    #[allow(clippy::expect_used)]
+    let final_idat_end = out
+        .len()
+        .checked_add(extra)
+        .expect("PNG IDAT framing length overflow");
+    out.resize(final_idat_end, 0);
+
+    for j in (1..num_chunks).rev() {
+        let src_off = data_start + j * max_chunk_len;
+        let chunk_len = (written - j * max_chunk_len).min(max_chunk_len);
+        let chunk_hdr = idat_hdr + j * (max_chunk_len + 12);
+        let dst_off = chunk_hdr + 8;
+        out.copy_within(src_off..src_off + chunk_len, dst_off);
+        out[chunk_hdr..chunk_hdr + 4].copy_from_slice(&chunk_len_bytes(chunk_len));
+        out[chunk_hdr + 4..chunk_hdr + 8].copy_from_slice(b"IDAT");
+        let crc = crc32fast::hash(&out[chunk_hdr + 4..dst_off + chunk_len]);
+        out[dst_off + chunk_len..dst_off + chunk_len + 4].copy_from_slice(&crc.to_be_bytes());
+    }
+
+    out[idat_hdr..idat_hdr + 4].copy_from_slice(&chunk_len_bytes(max_chunk_len));
+    let crc0 = crc32fast::hash(&out[idat_hdr + 4..data_start + max_chunk_len]);
+    out[data_start + max_chunk_len..data_start + max_chunk_len + 4]
+        .copy_from_slice(&crc0.to_be_bytes());
+    out.extend_from_slice(&PNG_IEND);
+}
+
+#[inline(always)]
+fn finalize_idat_chunks(out: &mut Vec<u8>, idat_hdr: usize) {
+    finalize_idat_chunks_with_limit(out, idat_hdr, crate::MAX_PNG_CHUNK_LEN);
 }
 
 #[cfg(all(feature = "c-codecs", not(target_arch = "wasm32")))]
@@ -193,10 +260,7 @@ fn encode_png_libdeflate(
         .expect("invariant: libdeflate zlib_compress_bound guarantees sufficient space");
     dst.truncate(data_start + written);
 
-    dst[idat_hdr..idat_hdr + 4].copy_from_slice(&(written as u32).to_be_bytes());
-    let crc = crc32fast::hash(&dst[idat_hdr + 4..data_start + written]);
-    dst.extend_from_slice(&crc.to_be_bytes());
-    dst.extend_from_slice(&PNG_IEND);
+    finalize_idat_chunks(dst, idat_hdr);
 }
 
 /// Frame `filtered` PNG scanlines directly into caller-owned `out` (clearing any previous bytes
@@ -240,14 +304,8 @@ fn encode_png_direct_into(
 
         let idat_hdr = out.len();
         out.extend_from_slice(&[0, 0, 0, 0, b'I', b'D', b'A', b'T']);
-        let data_start = out.len();
         write_zlib_stored(out, filtered);
-        let written = out.len() - data_start;
-
-        out[idat_hdr..idat_hdr + 4].copy_from_slice(&(written as u32).to_be_bytes());
-        let crc = crc32fast::hash(&out[idat_hdr + 4..data_start + written]);
-        out.extend_from_slice(&crc.to_be_bytes());
-        out.extend_from_slice(&PNG_IEND);
+        finalize_idat_chunks(out, idat_hdr);
     }
     #[cfg(not(any(
         all(feature = "c-codecs", not(target_arch = "wasm32")),
@@ -264,7 +322,6 @@ fn encode_png_direct_into(
 
         let idat_hdr = out.len();
         out.extend_from_slice(&[0, 0, 0, 0, b'I', b'D', b'A', b'T']);
-        let data_start = out.len();
         {
             let mut enc = flate2::write::ZlibEncoder::new(&mut *out, flate2::Compression::fast());
             #[allow(clippy::expect_used)] // invariant: io::Write for Vec<u8> is infallible
@@ -274,12 +331,7 @@ fn encode_png_direct_into(
             enc.finish()
                 .expect("invariant: flate2 finish to Vec<u8> is infallible");
         }
-        let written = out.len() - data_start;
-
-        out[idat_hdr..idat_hdr + 4].copy_from_slice(&(written as u32).to_be_bytes());
-        let crc = crc32fast::hash(&out[idat_hdr + 4..data_start + written]);
-        out.extend_from_slice(&crc.to_be_bytes());
-        out.extend_from_slice(&PNG_IEND);
+        finalize_idat_chunks(out, idat_hdr);
     }
 }
 
@@ -382,7 +434,7 @@ impl HeaderCursor<'_> {
 
     #[inline(always)]
     fn write_chunk(&mut self, chunk_type: [u8; 4], data: &[u8]) {
-        self.push_bytes(&(data.len() as u32).to_be_bytes());
+        self.push_bytes(&chunk_len_bytes(data.len()));
         self.push_bytes(&chunk_type);
         self.push_bytes(data);
         let mut hasher = crc32fast::Hasher::new();
@@ -459,7 +511,7 @@ fn frame_png_stored_in_place(
         debug_assert_eq!(cursor.pos, header_len);
     }
 
-    buf[header_len..header_len + 4].copy_from_slice(&(zlib_len as u32).to_be_bytes());
+    buf[header_len..header_len + 4].copy_from_slice(&chunk_len_bytes(zlib_len));
     buf[header_len + 4..header_len + 8].copy_from_slice(b"IDAT");
     buf[header_len + 8..header_len + 10].copy_from_slice(&[0x78, 0x01]);
 
@@ -495,13 +547,8 @@ fn encode_png_stored_from_scratch(
         }
         let idat_hdr = out.len();
         out.extend_from_slice(&[0, 0, 0, 0, b'I', b'D', b'A', b'T']);
-        let data_start = out.len();
         write_zlib_stored(&mut out, filtered);
-        let written = out.len() - data_start;
-        out[idat_hdr..idat_hdr + 4].copy_from_slice(&(written as u32).to_be_bytes());
-        let crc = crc32fast::hash(&out[idat_hdr + 4..data_start + written]);
-        out.extend_from_slice(&crc.to_be_bytes());
-        out.extend_from_slice(&PNG_IEND);
+        finalize_idat_chunks(&mut out, idat_hdr);
         return Bytes::from(out);
     }
     let mut buf = std::mem::take(scratch);
@@ -1222,5 +1269,84 @@ mod filter_sub_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn finalize_idat_chunks_splits_oversized_stream_across_valid_idat_chunks() {
+        // 8x4 RGBA image (filtered = 4 * (1 + 32) = 132 bytes).
+        let width = 8u32;
+        let height = 4u32;
+        let mut filtered = Vec::with_capacity(height as usize * (1 + width as usize * 4));
+        for y in 0..height {
+            filtered.push(0); // Filter::None
+            for x in 0..width {
+                filtered.extend_from_slice(&[
+                    (x * 31) as u8,
+                    (y * 63) as u8,
+                    ((x + y) * 17) as u8,
+                    255,
+                ]);
+            }
+        }
+        let ihdr = build_ihdr(width, height, 8, 6);
+
+        let mut zlib = Vec::new();
+        write_zlib_stored(&mut zlib, &filtered);
+        let zlib_len = zlib.len();
+
+        // Test splitting at exact divisor, non-divisor, single-byte, and exact-fit limits.
+        for limit in [1usize, 7, 16, zlib_len - 1, zlib_len, zlib_len + 10] {
+            let mut png = Vec::new();
+            png.extend_from_slice(&PNG_SIG);
+            write_chunk(&mut png, *b"IHDR", &ihdr);
+            let idat_hdr = png.len();
+            png.extend_from_slice(&[0, 0, 0, 0, b'I', b'D', b'A', b'T']);
+            png.extend_from_slice(&zlib);
+            finalize_idat_chunks_with_limit(&mut png, idat_hdr, limit);
+
+            // Walk emitted chunks after IHDR and verify every IDAT chunk length <= limit.
+            let mut pos = 33usize;
+            let mut idat_count = 0usize;
+            let mut reassembled = Vec::new();
+            loop {
+                let len = u32::from_be_bytes(png[pos..pos + 4].try_into().unwrap()) as usize;
+                let kind = &png[pos + 4..pos + 8];
+                let payload = &png[pos + 8..pos + 8 + len];
+                let crc =
+                    u32::from_be_bytes(png[pos + 8 + len..pos + 12 + len].try_into().unwrap());
+                assert_eq!(crc, crc32fast::hash(&png[pos + 4..pos + 8 + len]));
+                pos += 12 + len;
+                if kind == b"IDAT" {
+                    assert!(len <= limit, "IDAT chunk len {len} exceeded limit {limit}");
+                    idat_count += 1;
+                    reassembled.extend_from_slice(payload);
+                } else {
+                    assert_eq!(kind, b"IEND");
+                    assert_eq!(len, 0);
+                    break;
+                }
+            }
+            assert_eq!(pos, png.len());
+            assert_eq!(idat_count, zlib_len.div_ceil(limit));
+            assert_eq!(reassembled, zlib);
+
+            let decoded = crate::decode_png_image(&png).expect("multi-IDAT PNG should decode");
+            assert_eq!(
+                (decoded.width, decoded.height, decoded.channels),
+                (width, height, 4)
+            );
+            let expected_pixels: Vec<u8> = filtered
+                .chunks_exact(1 + width as usize * 4)
+                .flat_map(|row| &row[1..])
+                .copied()
+                .collect();
+            assert_eq!(decoded.pixels, expected_pixels);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "exceeds 31-bit limit")]
+    fn chunk_len_bytes_rejects_above_31bit_limit() {
+        let _ = chunk_len_bytes(crate::MAX_PNG_CHUNK_LEN + 1);
     }
 }

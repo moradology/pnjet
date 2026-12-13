@@ -18,6 +18,9 @@ pub use encode::{
 /// Default upper bound (256 MiB) on decoded PNG buffers.
 pub const MAX_DECODED_BYTES: usize = 256 * 1024 * 1024;
 
+/// Maximum PNG chunk payload length per ISO/IEC 15948 §5.3 (`2^31 - 1`).
+pub(crate) const MAX_PNG_CHUNK_LEN: usize = 0x7FFF_FFFF;
+
 /// Decoded 8-bit interleaved image buffer returned by [`decode_png_image`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedImage {
