@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as tmp:
         src = Path("src/lib.rs")
         text = src.read_text().replace("pub(crate) fn inflate_zlib", "pub fn inflate_zlib")
         if call:
-            text = text[:text.index("    let mut dec = flate2::read::ZlibDecoder")].replace("use std::io::Read;", "")
+            text = text[:text.index("    let mut dec = flate2::bufread::ZlibDecoder")].replace("use std::io::Read;", "")
             text += """
     let mut out = vec![0; max_bytes];
     let n = CALL.map_err(|_| Error::Png("inflate".into()))?;
