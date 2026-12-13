@@ -540,12 +540,28 @@ fn write_zlib_stored(out: &mut Vec<u8>, data: &[u8]) {
     out.extend_from_slice(&adler32_slice(data).to_be_bytes());
 }
 
+/// Apply PNG Sub filter (`BPP` bytes per pixel, `SHIFT = 16 - BPP`) using AVX2/SSSE3 intrinsics.
+///
+/// # Safety
+/// - The caller must ensure AVX2 (and implied SSSE3) instructions are supported on the current CPU.
+///
+/// # Panics
+/// - Panics if `out.len() < src.len()`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn filter_sub_avx2<const BPP: usize, const SHIFT: i32>(src: &[u8], out: &mut [u8]) {
     use std::arch::x86_64::*;
+    assert!(
+        out.len() >= src.len(),
+        "filter_sub_avx2 output buffer too small: {} < {}",
+        out.len(),
+        src.len()
+    );
     let len = src.len();
     let mut i = 0usize;
+    // SAFETY: `i + 16 <= len <= out.len()` and `len == src.len()`, so both 16-byte unaligned
+    // load/store accesses stay strictly within `src` and `out`. AVX2 is guaranteed by
+    // `#[target_feature(enable = "avx2")]`.
     unsafe {
         let mut prev = _mm_setzero_si128();
         while i + 16 <= len {
@@ -570,12 +586,15 @@ fn filter_sub_row<const BPP: usize, const SHIFT: i32>(src: &[u8], dst_filtered: 
     let out = &mut dst_filtered[1..1 + src.len()];
     let len = src.len();
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         use std::arch::aarch64::*;
         let mut i = 0usize;
+        // SAFETY: Compiled only when `target_feature = "neon"` is enabled on `aarch64`.
         let mut prev = unsafe { vdupq_n_u8(0) };
         while i + 16 <= len {
+            // SAFETY: `i + 16 <= len == src.len() == out.len()`, so 16-byte NEON loads/stores
+            // stay strictly in bounds, and `target_feature = "neon"` is enabled at compile time.
             unsafe {
                 let cur = vld1q_u8(src.as_ptr().add(i));
                 let left = vextq_u8::<SHIFT>(prev, cur);
@@ -595,6 +614,7 @@ fn filter_sub_row<const BPP: usize, const SHIFT: i32>(src: &[u8], dst_filtered: 
     #[cfg(target_arch = "x86_64")]
     {
         if std::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 availability was verified at runtime above; `out.len() == src.len()`.
             unsafe { filter_sub_avx2::<BPP, SHIFT>(src, out) };
             return;
         }
@@ -697,7 +717,7 @@ fn filter_sub_row<const BPP: usize, const SHIFT: i32>(src: &[u8], dst_filtered: 
     }
 
     #[cfg(not(any(
-        target_arch = "aarch64",
+        all(target_arch = "aarch64", target_feature = "neon"),
         all(target_arch = "wasm32", target_feature = "simd128")
     )))]
     {
