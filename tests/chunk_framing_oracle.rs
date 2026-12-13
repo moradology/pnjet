@@ -116,9 +116,9 @@ fn seeded_non_alphabetic_chunk_types_are_rejected() {
         *b"t123",
         *b"z-tx",
         *b"a_bc",
-        [0xE0, b'a', b'b', b'c'],
-        [0xFF, 0xFF, 0xFF, 0xFF],
-        [b't', b'E', b'X', 0x7F],
+        *b"\xE0abc",
+        *b"\xFF\xFF\xFF\xFF",
+        *b"tEX\x7F",
     ];
     for kind in targeted {
         for &at in &[33usize, base.len() - 12] {
@@ -133,7 +133,7 @@ fn seeded_non_alphabetic_chunk_types_are_rejected() {
     // 100 seeded bad chunk types with bit 5 of byte 0 set (so they look ancillary if unchecked)
     // and at least one non-ASCII-letter byte in positions 0..4.
     for _ in 0..100 {
-        let mut kind = [b't', b'E', b'X', b't'];
+        let mut kind = *b"tEXt";
         let bad_pos = rng.range(0, 3);
         let bad_byte = loop {
             let b = rng.byte();
