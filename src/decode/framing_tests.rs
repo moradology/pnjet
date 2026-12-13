@@ -66,3 +66,54 @@ fn rejects_non_alphabetic_chunk_types_and_nonempty_iend() {
     bad_iend.extend_from_slice(&crc32fast::hash(b"IENDABCD").to_be_bytes());
     assert!(decode_png_image(&bad_iend).is_err());
 }
+
+#[test]
+fn rejects_trailing_bytes_after_idat_zlib_stream() {
+    let png = encode_filtered_png(1, 1, 0, &[0, 42]);
+    let idat_start = 33;
+    let idat_len = u32::from_be_bytes(png[idat_start..idat_start + 4].try_into().unwrap()) as usize;
+    let idat_payload = &png[idat_start + 8..idat_start + 8 + idat_len];
+    let iend = &png[png.len() - 12..];
+
+    let make_chunk = |kind: &[u8; 4], payload: &[u8]| {
+        let mut chunk = Vec::with_capacity(12 + payload.len());
+        chunk.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(kind);
+        chunk.extend_from_slice(payload);
+        let mut h = crc32fast::Hasher::new();
+        h.update(kind);
+        h.update(payload);
+        chunk.extend_from_slice(&h.finalize().to_be_bytes());
+        chunk
+    };
+
+    // 1. Single IDAT with one trailing garbage byte after the zlib trailer.
+    let mut extended = idat_payload.to_vec();
+    extended.push(0xAA);
+    let mut single_idat_trailing = png[..idat_start].to_vec();
+    single_idat_trailing.extend_from_slice(&make_chunk(b"IDAT", &extended));
+    single_idat_trailing.extend_from_slice(iend);
+    let err = decode_png_image(&single_idat_trailing).unwrap_err();
+    assert!(err.to_string().contains("trailing"), "{err}");
+    assert!(decode_png_rgba(&single_idat_trailing).is_err());
+
+    // 2. Second IDAT chunk carrying trailing bytes after a complete first IDAT zlib stream.
+    let mut split_idat_trailing = png[..png.len() - 12].to_vec();
+    split_idat_trailing.extend_from_slice(&make_chunk(b"IDAT", &[0x00, 0x01]));
+    split_idat_trailing.extend_from_slice(iend);
+    let err = decode_png_image(&split_idat_trailing).unwrap_err();
+    assert!(err.to_string().contains("trailing"), "{err}");
+
+    // 3. Concatenated second valid zlib stream inside IDAT.
+    let mut double_zlib = idat_payload.to_vec();
+    double_zlib.extend_from_slice(idat_payload);
+    let mut concat_zlib_png = png[..idat_start].to_vec();
+    concat_zlib_png.extend_from_slice(&make_chunk(b"IDAT", &double_zlib));
+    concat_zlib_png.extend_from_slice(iend);
+    let err = decode_png_image(&concat_zlib_png).unwrap_err();
+    assert!(err.to_string().contains("trailing"), "{err}");
+
+    // 4. Direct inflate_zlib with exact-cap output and a trailing byte.
+    let err = crate::inflate_zlib(&extended, 2).unwrap_err();
+    assert!(err.to_string().contains("trailing"), "{err}");
+}
