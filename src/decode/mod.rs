@@ -137,7 +137,10 @@ fn unfilter_avg4_sse2(row: &mut [u8], prev: &[u8]) {
     }
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
 #[inline(always)]
 fn load_px_u32<const BPP: usize>(px: &[u8]) -> u32 {
     const { assert!(BPP == 3 || BPP == 4) };
@@ -148,7 +151,10 @@ fn load_px_u32<const BPP: usize>(px: &[u8]) -> u32 {
     }
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
 #[inline(always)]
 fn store_px_u32<const BPP: usize>(dst: &mut [u8], val: u32) {
     const { assert!(BPP == 3 || BPP == 4) };
@@ -177,7 +183,7 @@ fn unfilter_paeth_sse2<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline(always)]
 unsafe fn paeth_step_neon(
     a: std::arch::aarch64::int16x4_t,
@@ -185,7 +191,7 @@ unsafe fn paeth_step_neon(
     c: std::arch::aarch64::int16x4_t,
 ) -> std::arch::aarch64::int16x4_t {
     use std::arch::aarch64::*;
-    // SAFETY: NEON is guaranteed on aarch64.
+    // SAFETY: Compiled only when `target_feature = "neon"` is enabled on `aarch64`.
     unsafe {
         let da = vsub_s16(b, c);
         let db = vsub_s16(a, c);
@@ -199,10 +205,11 @@ unsafe fn paeth_step_neon(
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 fn unfilter_paeth_neon<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
     use std::arch::aarch64::*;
-    // SAFETY: NEON is guaranteed on aarch64; `row` and `prev` are zipped in `BPP`-byte chunks.
+    // SAFETY: Compiled only when `target_feature = "neon"` is enabled on `aarch64`;
+    // `row` and `prev` are zipped in `BPP`-byte chunks.
     unsafe {
         let mut a = vdup_n_s16(0);
         let mut c = vdup_n_s16(0);
@@ -336,17 +343,23 @@ fn unfilter_paeth(row: &mut [u8], prev: &[u8], bpp: usize) {
         3 => {
             #[cfg(target_arch = "x86_64")]
             unfilter_paeth_sse2::<3>(row, prev);
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
             unfilter_paeth_neon::<3>(row, prev);
-            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+            #[cfg(not(any(
+                target_arch = "x86_64",
+                all(target_arch = "aarch64", target_feature = "neon")
+            )))]
             unfilter_paeth_scalar_n::<3>(row, prev);
         }
         4 => {
             #[cfg(target_arch = "x86_64")]
             unfilter_paeth_sse2::<4>(row, prev);
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
             unfilter_paeth_neon::<4>(row, prev);
-            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+            #[cfg(not(any(
+                target_arch = "x86_64",
+                all(target_arch = "aarch64", target_feature = "neon")
+            )))]
             unfilter_paeth_scalar_n::<4>(row, prev);
         }
         _ => {
@@ -497,7 +510,13 @@ fn next_chunk<'a>(chunks: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8]), Error> 
     let Some((len, rest)) = chunks.split_first_chunk::<4>() else {
         return Err(Error::Png("truncated PNG stream (missing IEND)".into()));
     };
-    let len = u32::from_be_bytes(*len) as usize;
+    let raw_len = u32::from_be_bytes(*len);
+    if raw_len > crate::MAX_PNG_CHUNK_LEN as u32 {
+        return Err(Error::Png(
+            "PNG chunk length exceeds 31-bit limit (2^31 - 1)".into(),
+        ));
+    }
+    let len = raw_len as usize;
     let truncated = || Error::Png("truncated PNG chunk".into());
     let (kind, rest) = rest.split_at_checked(4).ok_or_else(truncated)?;
     if !kind.iter().all(u8::is_ascii_alphabetic) {
