@@ -326,7 +326,6 @@ fn seeded_chunk_lengths_above_31bit_limit_are_rejected() {
 /// Regression oracle for #18: `empty_transparent_png(0)` must not silently emit an invalid
 /// `0x0` PNG (violating ISO/IEC 15948 §11.2.2 and rejected by `decode_png_image`).
 #[test]
-#[ignore = "tracks #18: empty_transparent_png(0) emits invalid 0x0 PNG rejected by decoder"]
 fn empty_transparent_png_zero_must_not_emit_invalid_png_18() {
     let result = std::panic::catch_unwind(|| pnjet::empty_transparent_png(0));
     if let Ok(png) = result {
