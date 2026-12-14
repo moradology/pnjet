@@ -860,10 +860,27 @@ fn write_png(
 /// # Errors
 ///
 /// [`Error::InvalidDimensions`] if `size == 0` (ISO/IEC 15948 §11.2.2 forbids
-/// zero-dimension images).
+/// zero-dimension images). [`Error::LimitExceeded`] if the raw `size`×`size`
+/// RGBA8 buffer would exceed [`MAX_DECODED_BYTES`](crate::MAX_DECODED_BYTES) or
+/// overflow `usize`; no allocation happens before this check.
 pub fn empty_transparent_png(size: u32) -> Result<Vec<u8>, Error> {
     let build = |dim: u32| -> Result<Vec<u8>, Error> {
-        let raw = vec![0u8; (dim as usize) * (1 + (dim as usize) * 4)];
+        if dim == 0 {
+            return Err(Error::InvalidDimensions {
+                width: dim,
+                height: dim,
+            });
+        }
+        let d = dim as usize;
+        let raw_len = d
+            .checked_mul(4)
+            .and_then(|row| row.checked_add(1))
+            .and_then(|row| row.checked_mul(d))
+            .filter(|&n| n <= crate::MAX_DECODED_BYTES + d)
+            .ok_or(Error::LimitExceeded {
+                what: "decoded output",
+            })?;
+        let raw = vec![0u8; raw_len];
         let mut out = Vec::new();
         Encoder::new().encode_prefiltered_into(
             &raw,
@@ -1059,6 +1076,16 @@ mod filter_sub_tests {
                 height: 0
             })
         );
+    }
+
+    #[test]
+    fn empty_transparent_png_rejects_oversized_without_panic_41() {
+        for size in [u32::MAX, u32::MAX / 2, 1 << 16, 16_385] {
+            assert!(matches!(
+                empty_transparent_png(size),
+                Err(Error::LimitExceeded { .. } | Error::InvalidDimensions { .. })
+            ));
+        }
     }
 
     #[test]
