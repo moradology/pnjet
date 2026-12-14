@@ -6,7 +6,7 @@ use std::io::Read;
 mod decode;
 mod encode;
 
-pub use decode::{decode_png_image, decode_png_rgba, dimensions};
+pub use decode::{Decoder, decode, decode_png_image, decode_png_rgba, decode_rgba, dimensions};
 pub use encode::{Encoder, empty_transparent_png};
 
 /// Default upper bound (256 MiB) on decoded PNG buffers.
@@ -247,16 +247,29 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// Inflate a zlib-wrapped PNG `IDAT` stream into a newly allocated buffer, capped at `max_bytes`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn inflate_zlib(src: &[u8], max_bytes: usize) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    inflate_zlib_into(src, max_bytes, &mut out)?;
+    Ok(out)
+}
+
+/// Like [`inflate_zlib`] but clears and reuses `out`'s allocation.
+pub(crate) fn inflate_zlib_into(
+    src: &[u8],
+    max_bytes: usize,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
+    out.clear();
     let mut dec = flate2::bufread::ZlibDecoder::new(src);
     // Bounded exact reservation: deflate expands at most ~1032x, so tiny
     // crafted inputs can't force a large up-front allocation.
     let reserve = max_bytes.min(src.len().saturating_mul(1032).max(4096));
-    let mut out = Vec::with_capacity(reserve);
+    out.reserve(reserve);
     let cap = (max_bytes as u64).saturating_add(1);
     dec.by_ref()
         .take(cap)
-        .read_to_end(&mut out)
+        .read_to_end(out)
         .map_err(|e| Error::Deflate {
             message: e.to_string(),
         })?;
@@ -271,5 +284,5 @@ pub(crate) fn inflate_zlib(src: &[u8], max_bytes: usize) -> Result<Vec<u8>, Erro
             reason: "trailing bytes after zlib stream in IDAT",
         });
     }
-    Ok(out)
+    Ok(())
 }

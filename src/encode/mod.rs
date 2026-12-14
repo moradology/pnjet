@@ -338,6 +338,9 @@ fn filter_sub_row<const BPP: usize, const SHIFT: i32>(src: &[u8], dst_filtered: 
         let mut i = 0usize;
         let mut prev = u8x16_splat(0);
         while i + 16 <= len {
+            // SAFETY: `i + 16 <= len == src.len() == out.len()`, so the 16-byte unaligned
+            // `v128_load`/`v128_store` accesses stay within `src` and `out`; `simd128` is
+            // enabled at compile time by the surrounding `cfg`.
             unsafe {
                 let cur = v128_load(src.as_ptr().add(i) as *const v128);
                 let left = match BPP {
