@@ -577,6 +577,10 @@ fn scanline_layout(
         .and_then(fits)?
         .checked_mul(height)
         .and_then(fits)?;
+    // Vec<u8> allocations are limited to isize::MAX on the modeled target.
+    if filtered_len > max / 2 {
+        return None;
+    }
     let raw_len = row_bytes.checked_mul(height).and_then(fits)?;
     Some((row_bytes, filtered_len, raw_len))
 }
@@ -711,7 +715,7 @@ impl Encoder {
         let (bpp, row_bytes, filtered_len) = layout(width, height, color, depth)?;
         // `filtered_len = (row_bytes + 1) * height >= height` (checked in `layout`).
         check_len(filtered_len - height as usize, pixels.len())?;
-        self.filter_rows(pixels, row_bytes, filtered_len, bpp);
+        self.filter_rows(pixels, row_bytes, filtered_len, bpp)?;
         let ihdr = build_ihdr(width, height, depth.bits(), color.png_code());
         write_png(&mut self.deflater, &ihdr, None, &self.filtered, out);
         Ok(())
@@ -761,7 +765,7 @@ impl Encoder {
                 reason: "pixel index outside the palette",
             });
         }
-        self.filter_rows(indices, row_bytes, filtered_len, bpp);
+        self.filter_rows(indices, row_bytes, filtered_len, bpp)?;
         let ihdr = build_ihdr(width, height, 8, ColorType::Indexed.png_code());
         write_png(
             &mut self.deflater,
@@ -842,8 +846,17 @@ impl Encoder {
     }
 
     /// Sub-filter `pixels` (rows of `row_bytes`) into the scratch buffer.
-    fn filter_rows(&mut self, pixels: &[u8], row_bytes: usize, filtered_len: usize, bpp: usize) {
+    fn filter_rows(
+        &mut self,
+        pixels: &[u8],
+        row_bytes: usize,
+        filtered_len: usize,
+        bpp: usize,
+    ) -> Result<(), Error> {
         self.filtered.clear();
+        self.filtered
+            .try_reserve_exact(filtered_len)
+            .map_err(|_| Error::LimitExceeded { what: "image" })?;
         self.filtered.resize(filtered_len, 0);
         let rows = pixels
             .chunks_exact(row_bytes)
@@ -857,6 +870,7 @@ impl Encoder {
                 _ => filter_sub_scalar_row(src, dst, bpp),
             }
         }
+        Ok(())
     }
 }
 
@@ -1158,31 +1172,35 @@ mod layout_overflow_tests {
         assert_eq!(1_431_655_765usize * 3, U32_MAX);
         assert_eq!(scanline_layout(1_431_655_765, 1, 24, U32_MAX), None);
         assert_eq!(scanline_layout(1_431_655_765, 7, 24, U32_MAX), None);
-        // One pixel narrower fits the row but `(row_bytes + 1) * height` must still be checked.
-        let rb = 1_431_655_764 * 3;
-        assert_eq!(
-            scanline_layout(1_431_655_764, 1, 24, U32_MAX),
-            Some((rb, rb + 1, rb))
-        );
-        assert_eq!(scanline_layout(1_431_655_764, 2, 24, U32_MAX), None);
     }
 
     #[test]
-    fn row_bytes_exactly_max_errors_for_every_bpp() {
+    fn scanlines_must_fit_isize() {
+        for max in [U32_MAX, usize::MAX] {
+            let limit = max / 2;
+            assert_eq!(
+                scanline_layout(limit - 1, 1, 8, max),
+                Some((limit - 1, limit, limit - 1))
+            );
+            assert_eq!(scanline_layout(limit, 1, 8, max), None);
+            assert_eq!(scanline_layout(1, limit / 2 + 1, 8, max), None);
+        }
+    }
+
+    #[test]
+    fn scratch_reservation_failure_returns_error() {
+        assert!(matches!(
+            Encoder::new().filter_rows(&[], 1, usize::MAX, 1),
+            Err(Error::LimitExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn oversized_rows_error_for_every_bpp() {
         for max in [U32_MAX, usize::MAX] {
             for bpp in [1usize, 3, 4, 6, 8] {
-                // Widest row with row_bytes <= max, then pad so the row is exactly `max` bytes
-                // when bpp divides it; either way `row_bytes + 1` must not wrap.
                 let width = max / bpp;
-                let rb = width * bpp;
-                let got = scanline_layout(width, 1, bpp * 8, max);
-                if rb == max {
-                    assert_eq!(got, None, "bpp={bpp} max={max}");
-                } else {
-                    assert_eq!(got, Some((rb, rb + 1, rb)), "bpp={bpp} max={max}");
-                }
-                // bpp == 1 always hits row_bytes == max exactly.
-                assert_eq!(scanline_layout(max, 1, 8, max), None);
+                assert_eq!(scanline_layout(width, 1, bpp * 8, max), None);
                 // width * bpp overflowing max must also error.
                 if bpp > 1 {
                     assert_eq!(scanline_layout(width + 1, 1, bpp * 8, max), None);

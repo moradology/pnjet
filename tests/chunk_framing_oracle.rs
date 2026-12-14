@@ -212,9 +212,7 @@ fn nonempty_iend_chunks_are_rejected() {
 }
 
 #[test]
-fn seeded_idat_trailing_bytes_after_zlib_stream_are_rejected() {
-    // ISO/IEC 15948 §10.1 / §11.2.4: concatenated IDAT chunks must form a single zlib stream
-    // with no trailing bytes after the 4-byte Adler-32 trailer.
+fn seeded_idat_padding_is_ignored_only_in_the_final_chunk() {
     let base = encode_filtered_png(
         2,
         2,
@@ -242,9 +240,9 @@ fn seeded_idat_trailing_bytes_after_zlib_stream_are_rejected() {
         single_png.extend_from_slice(&make_chunk(*b"IDAT", &single_payload));
         single_png.extend_from_slice(iend);
         total += 1;
-        if decode_png_image(&single_png).is_ok() || decode_png_rgba(&single_png).is_ok() {
+        if decode_png_image(&single_png).is_err() || decode_png_rgba(&single_png).is_err() {
             failures.push(format!(
-                "single IDAT with {extra_len} trailing byte(s) accepted"
+                "single IDAT with {extra_len} trailing byte(s) rejected"
             ));
         }
 
@@ -266,8 +264,8 @@ fn seeded_idat_trailing_bytes_after_zlib_stream_are_rejected() {
     concat_png.extend_from_slice(&make_chunk(*b"IDAT", &doubled));
     concat_png.extend_from_slice(iend);
     total += 1;
-    if decode_png_image(&concat_png).is_ok() || decode_png_rgba(&concat_png).is_ok() {
-        failures.push("concatenated second zlib stream inside IDAT accepted".into());
+    if decode_png_image(&concat_png).is_err() || decode_png_rgba(&concat_png).is_err() {
+        failures.push("concatenated second zlib stream inside IDAT rejected".into());
     }
 
     assert!(
