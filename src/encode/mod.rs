@@ -510,13 +510,9 @@ fn prefiltered_layout(
     }
     let bits_per_pixel = color.channels() as usize * depth.bits() as usize;
     let too_big = Error::LimitExceeded { what: "image" };
-    let row_bits = (width as usize)
-        .checked_mul(bits_per_pixel)
-        .ok_or(too_big.clone())?;
-    let row_bytes = row_bits.div_ceil(8);
-    let filtered_len = (row_bytes + 1)
-        .checked_mul(height as usize)
-        .ok_or(too_big)?;
+    let (row_bytes, filtered_len, _) =
+        scanline_layout(width as usize, height as usize, bits_per_pixel, usize::MAX)
+            .ok_or(too_big)?;
     Ok((row_bytes, filtered_len))
 }
 
@@ -546,11 +542,40 @@ fn layout(
     }
     let bpp = color.channels() as usize * (depth.bits() as usize / 8);
     let too_big = Error::LimitExceeded { what: "image" };
-    let row_bytes = (width as usize).checked_mul(bpp).ok_or(too_big.clone())?;
-    let filtered_len = (row_bytes + 1)
-        .checked_mul(height as usize)
-        .ok_or(too_big)?;
+    let (row_bytes, filtered_len, _) =
+        scanline_layout(width as usize, height as usize, bpp * 8, usize::MAX).ok_or(too_big)?;
     Ok((bpp, row_bytes, filtered_len))
+}
+
+/// Checked scanline layout: returns `(row_bytes, filtered_len, raw_len)` where
+/// `filtered_len = (row_bytes + 1) * height` and `raw_len = row_bytes * height`.
+///
+/// Every intermediate value must be `<= max`; production callers pass
+/// `usize::MAX`, while tests pass `u32::MAX as usize` to model 32-bit
+/// (`wasm32`) targets deterministically on 64-bit hosts. Because
+/// `filtered_len >= height`, `filtered_len - height == raw_len` never underflows.
+fn scanline_layout(
+    width: usize,
+    height: usize,
+    bits_per_pixel: usize,
+    max: usize,
+) -> Option<(usize, usize, usize)> {
+    let fits = |v: usize| (v <= max).then_some(v);
+    let row_bytes = if bits_per_pixel.is_multiple_of(8) {
+        width.checked_mul(bits_per_pixel / 8).and_then(fits)?
+    } else {
+        width
+            .checked_mul(bits_per_pixel)
+            .and_then(fits)?
+            .div_ceil(8)
+    };
+    let filtered_len = row_bytes
+        .checked_add(1)
+        .and_then(fits)?
+        .checked_mul(height)
+        .and_then(fits)?;
+    let raw_len = row_bytes.checked_mul(height).and_then(fits)?;
+    Some((row_bytes, filtered_len, raw_len))
 }
 
 fn check_len(expected: usize, actual: usize) -> Result<(), Error> {
@@ -681,6 +706,7 @@ impl Encoder {
             });
         }
         let (bpp, row_bytes, filtered_len) = layout(width, height, color, depth)?;
+        // `filtered_len = (row_bytes + 1) * height >= height` (checked in `layout`).
         check_len(filtered_len - height as usize, pixels.len())?;
         self.filter_rows(pixels, row_bytes, filtered_len, bpp);
         let ihdr = build_ihdr(width, height, depth.bits(), color.png_code());
@@ -725,6 +751,7 @@ impl Encoder {
         let entries = check_palette(palette, trns)?;
         let (bpp, row_bytes, filtered_len) =
             layout(width, height, ColorType::Indexed, BitDepth::Eight)?;
+        // `filtered_len = (row_bytes + 1) * height >= height` (checked in `layout`).
         check_len(filtered_len - height as usize, indices.len())?;
         if indices.iter().any(|&i| i as usize >= entries) {
             return Err(Error::InvalidPalette {
@@ -1106,6 +1133,99 @@ mod filter_sub_tests {
                 decoded.pixels().iter().all(|&b| b == 0),
                 "empty_transparent_png({size}) must be fully transparent"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod layout_overflow_tests {
+    use super::*;
+
+    const U32_MAX: usize = u32::MAX as usize;
+
+    #[test]
+    fn wasm32_rgb8_row_bytes_at_usize_max_errors_instead_of_wrapping() {
+        // 1_431_655_765 * 3 == u32::MAX == 32-bit usize::MAX; `row_bytes + 1` would wrap to 0.
+        assert_eq!(1_431_655_765usize * 3, U32_MAX);
+        assert_eq!(scanline_layout(1_431_655_765, 1, 24, U32_MAX), None);
+        assert_eq!(scanline_layout(1_431_655_765, 7, 24, U32_MAX), None);
+        // One pixel narrower fits the row but `(row_bytes + 1) * height` must still be checked.
+        let rb = 1_431_655_764 * 3;
+        assert_eq!(
+            scanline_layout(1_431_655_764, 1, 24, U32_MAX),
+            Some((rb, rb + 1, rb))
+        );
+        assert_eq!(scanline_layout(1_431_655_764, 2, 24, U32_MAX), None);
+    }
+
+    #[test]
+    fn row_bytes_exactly_max_errors_for_every_bpp() {
+        for max in [U32_MAX, usize::MAX] {
+            for bpp in [1usize, 3, 4, 6, 8] {
+                // Widest row with row_bytes <= max, then pad so the row is exactly `max` bytes
+                // when bpp divides it; either way `row_bytes + 1` must not wrap.
+                let width = max / bpp;
+                let rb = width * bpp;
+                let got = scanline_layout(width, 1, bpp * 8, max);
+                if rb == max {
+                    assert_eq!(got, None, "bpp={bpp} max={max}");
+                } else {
+                    assert_eq!(got, Some((rb, rb + 1, rb)), "bpp={bpp} max={max}");
+                }
+                // bpp == 1 always hits row_bytes == max exactly.
+                assert_eq!(scanline_layout(max, 1, 8, max), None);
+                // width * bpp overflowing max must also error.
+                if bpp > 1 {
+                    assert_eq!(scanline_layout(width + 1, 1, bpp * 8, max), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sub_byte_rows_and_height_overflow_are_checked() {
+        assert_eq!(
+            scanline_layout(U32_MAX, 1, 1, U32_MAX),
+            Some((
+                U32_MAX.div_ceil(8),
+                U32_MAX.div_ceil(8) + 1,
+                U32_MAX.div_ceil(8)
+            ))
+        );
+        assert_eq!(scanline_layout(U32_MAX, 1, 2, U32_MAX), None);
+        assert_eq!(scanline_layout(1, U32_MAX, 8, U32_MAX), None);
+        assert_eq!(scanline_layout(1, usize::MAX, 8, usize::MAX), None);
+    }
+
+    #[test]
+    fn layout_raw_len_equals_filtered_minus_height() {
+        for (w, h, bits) in [(1, 1, 8), (37, 5, 24), (1000, 999, 64), (3, 2, 1)] {
+            let (rb, f, raw) = scanline_layout(w, h, bits, usize::MAX).unwrap();
+            assert_eq!(f, (rb + 1) * h);
+            assert_eq!(f.checked_sub(h), Some(raw));
+        }
+    }
+
+    #[test]
+    fn public_layout_rejects_huge_dims_without_panicking() {
+        let max = crate::MAX_PNG_CHUNK_LEN as u32;
+        for color in [
+            ColorType::Gray,
+            ColorType::Rgb,
+            ColorType::GrayAlpha,
+            ColorType::Rgba,
+        ] {
+            for depth in [BitDepth::Eight, BitDepth::Sixteen] {
+                for (w, h) in [(max, max), (1_431_655_765, 1), (1_431_655_765, max)] {
+                    let r = layout(w, h, color, depth);
+                    if let Ok((bpp, rb, f)) = r {
+                        assert_eq!(rb, w as usize * bpp);
+                        assert_eq!(f, (rb + 1) * h as usize);
+                    }
+                    let r = Encoder::new().encode(&[], w, h, color, depth);
+                    assert!(r.is_err());
+                }
+            }
         }
     }
 }
