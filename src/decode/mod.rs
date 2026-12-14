@@ -582,6 +582,45 @@ fn read_packed_sample(row: &[u8], x: usize, bit_depth: u8) -> u8 {
     }
 }
 
+/// Expand one unfiltered indexed scanline through `lut` into `dst` (`ch` is 3
+/// for RGB output, 4 for RGBA). Returns `false` if any index is `>= pal_len`.
+fn expand_indexed_row(
+    row: &[u8],
+    dst: &mut [u8],
+    lut: &[[u8; 4]; 256],
+    pal_len: usize,
+    bit_depth: u8,
+    ch: usize,
+) -> bool {
+    let mut max_idx = 0usize;
+    macro_rules! fill {
+        ($idx:expr) => {{
+            let mut idx_iter = $idx;
+            if ch == 4 {
+                for d in dst.as_chunks_mut::<4>().0 {
+                    let i = idx_iter.next().unwrap_or(0) as usize;
+                    max_idx = max_idx.max(i);
+                    *d = lut[i];
+                }
+            } else {
+                for d in dst.as_chunks_mut::<3>().0 {
+                    let i = idx_iter.next().unwrap_or(0) as usize;
+                    max_idx = max_idx.max(i);
+                    let e = lut[i];
+                    *d = [e[0], e[1], e[2]];
+                }
+            }
+        }};
+    }
+    if bit_depth == 8 {
+        fill!(row.iter().copied());
+    } else {
+        let px = dst.len() / ch;
+        fill!((0..px).map(|x| read_packed_sample(row, x, bit_depth)));
+    }
+    pal_len > max_idx
+}
+
 #[inline(always)]
 fn scale_subbyte_gray(val: u8, bit_depth: u8) -> u8 {
     match bit_depth {
@@ -919,6 +958,26 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
         Ok(())
     };
 
+    // 256-entry RGBA table for indexed images; entries past the palette stay
+    // zero and are rejected by a once-per-row range check.
+    let pal_len = palette.as_deref().map_or(0, |p| p.len());
+    let mut lut = [[0u8; 4]; 256];
+    if ihdr.color_type == 3 {
+        let trns_a = trns.as_deref().unwrap_or(&[]);
+        for (i, (entry, rgb)) in lut
+            .iter_mut()
+            .zip(palette.as_deref().unwrap_or(&[]))
+            .enumerate()
+        {
+            *entry = [
+                rgb[0],
+                rgb[1],
+                rgb[2],
+                trns_a.get(i).copied().unwrap_or(255),
+            ];
+        }
+    }
+
     let mut fpos = 0usize;
     if ihdr.interlace == 0 {
         let row_bytes = (w * bpp_bits).div_ceil(8);
@@ -942,6 +1001,23 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
                 pixels[y * w * 3..(y + 1) * w * 3].copy_from_slice(row);
             } else if ihdr.color_type == 0 && ihdr.bit_depth == 8 && ch == 1 {
                 pixels[y * w..(y + 1) * w].copy_from_slice(row);
+            } else if ihdr.color_type == 3 {
+                let dst = &mut pixels[y * w * ch..(y + 1) * w * ch];
+                if !expand_indexed_row(row, dst, &lut, pal_len, ihdr.bit_depth, ch) {
+                    return Err(Error::CorruptStream {
+                        reason: "palette index out of range",
+                    });
+                }
+            } else if ihdr.color_type == 4 && ihdr.bit_depth == 8 {
+                let dst = &mut pixels[y * w * 4..(y + 1) * w * 4];
+                for (d, s) in dst
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(row.as_chunks::<2>().0)
+                {
+                    *d = [s[0], s[0], s[0], s[1]];
+                }
             } else {
                 for x in 0..w {
                     write_pixel(&mut pixels, x, y, row, x)?;
@@ -1021,6 +1097,9 @@ mod unfilter_tests;
 
 #[cfg(test)]
 mod framing_tests;
+
+#[cfg(test)]
+mod parity_tests;
 
 #[cfg(test)]
 mod filtered_limit_tests {

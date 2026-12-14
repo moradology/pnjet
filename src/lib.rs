@@ -249,7 +249,10 @@ impl std::error::Error for Error {}
 /// Inflate a zlib-wrapped PNG `IDAT` stream into a newly allocated buffer, capped at `max_bytes`.
 pub(crate) fn inflate_zlib(src: &[u8], max_bytes: usize) -> Result<Vec<u8>, Error> {
     let mut dec = flate2::bufread::ZlibDecoder::new(src);
-    let mut out = Vec::new();
+    // Bounded exact reservation: deflate expands at most ~1032x, so tiny
+    // crafted inputs can't force a large up-front allocation.
+    let reserve = max_bytes.min(src.len().saturating_mul(1032).max(4096));
+    let mut out = Vec::with_capacity(reserve);
     let cap = (max_bytes as u64).saturating_add(1);
     dec.by_ref()
         .take(cap)
