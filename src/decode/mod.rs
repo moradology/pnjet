@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 
-use crate::{ColorType, DecodedImage, Error, MAX_DECODED_BYTES, inflate_zlib};
+use crate::{ColorType, DecodedImage, Error, MAX_DECODED_BYTES, inflate_zlib_into};
 
 fn chunk_err(reason: &'static str) -> Error {
     Error::InvalidChunk { reason }
@@ -447,6 +447,10 @@ pub fn dimensions(src: &[u8]) -> Result<(u32, u32), Error> {
 }
 
 fn read_ihdr(src: &[u8]) -> Result<Ihdr, Error> {
+    read_ihdr_limited(src, MAX_DECODED_BYTES)
+}
+
+fn read_ihdr_limited(src: &[u8], max_bytes: usize) -> Result<Ihdr, Error> {
     let Some(prefix) = src.first_chunk::<29>() else {
         return Err(Error::Truncated { what: "header" });
     };
@@ -463,10 +467,10 @@ fn read_ihdr(src: &[u8]) -> Result<Ihdr, Error> {
     {
         return Err(Error::CrcMismatch { chunk: *b"IHDR" });
     }
-    validate_ihdr(&prefix[16..])
+    validate_ihdr(&prefix[16..], max_bytes)
 }
 
-fn validate_ihdr(data: &[u8]) -> Result<Ihdr, Error> {
+fn validate_ihdr(data: &[u8], max_bytes: usize) -> Result<Ihdr, Error> {
     if data.len() != 13 {
         return Err(Error::InvalidHeader {
             reason: "invalid IHDR length",
@@ -510,7 +514,7 @@ fn validate_ihdr(data: &[u8]) -> Result<Ihdr, Error> {
     (width as usize)
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(min_out_channels))
-        .filter(|&b| b > 0 && b <= MAX_DECODED_BYTES)
+        .filter(|&b| b > 0 && b <= max_bytes)
         .ok_or(Error::LimitExceeded {
             what: "decoded output",
         })?;
@@ -670,7 +674,28 @@ fn next_chunk<'a>(chunks: &mut &'a [u8]) -> Result<(&'a [u8; 4], &'a [u8]), Erro
 /// GrayAlpha and any image with effective `tRNS` transparency become RGBA;
 /// 16-bit samples keep their high byte; sub-8-bit gray is scaled to 8 bits.
 pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
-    let ihdr = read_ihdr(src)?;
+    let mut scratch = Vec::new();
+    let (width, height, color_type, pixels) =
+        decode_core(src, MAX_DECODED_BYTES, &mut scratch, Vec::new())?;
+    Ok(DecodedImage {
+        width,
+        height,
+        color_type,
+        pixels,
+    })
+}
+
+/// Shared decode path. `max_bytes` (clamped to [`MAX_DECODED_BYTES`]) bounds the
+/// decoded output; `filtered` is reusable inflate/scanline scratch and `pixels`
+/// is a reusable output buffer (resized and zeroed here).
+fn decode_core(
+    src: &[u8],
+    max_bytes: usize,
+    filtered: &mut Vec<u8>,
+    mut pixels: Vec<u8>,
+) -> Result<(u32, u32, ColorType, Vec<u8>), Error> {
+    let max_bytes = max_bytes.min(MAX_DECODED_BYTES);
+    let ihdr = read_ihdr_limited(src, max_bytes)?;
     let mut chunks = src.get(33..).ok_or(Error::Truncated { what: "IHDR CRC" })?;
 
     enum IdatState<'a> {
@@ -745,7 +770,7 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
                     return Err(chunk_err("non-consecutive IDAT chunks"));
                 }
                 IdatState::Before => {
-                    if payload.len() > MAX_DECODED_BYTES {
+                    if payload.len() > max_bytes {
                         return Err(Error::LimitExceeded {
                             what: "compressed IDAT",
                         });
@@ -754,7 +779,7 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
                 }
                 IdatState::Reading(data) => {
                     let total = data.len().saturating_add(payload.len());
-                    if total > MAX_DECODED_BYTES {
+                    if total > max_bytes {
                         return Err(Error::LimitExceeded {
                             what: "compressed IDAT",
                         });
@@ -795,7 +820,7 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
     let bpp_bits = ihdr.bits_per_pixel();
     let expected_filtered = expected_filtered_bytes(&ihdr)?;
 
-    let mut filtered = inflate_zlib(&compressed_idat, expected_filtered)?;
+    inflate_zlib_into(&compressed_idat, expected_filtered, filtered)?;
     if filtered.len() != expected_filtered {
         return Err(Error::CorruptStream {
             reason: "inflated IDAT length does not match header",
@@ -818,11 +843,12 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
     let out_len = w
         .checked_mul(h)
         .and_then(|px| px.checked_mul(ch))
-        .filter(|&b| b <= MAX_DECODED_BYTES)
+        .filter(|&b| b <= max_bytes)
         .ok_or(Error::LimitExceeded {
             what: "decoded output",
         })?;
-    let mut pixels = vec![0u8; out_len];
+    pixels.clear();
+    pixels.resize(out_len, 0);
     let filter_bpp = ihdr.filter_bpp();
 
     let trns_gray_key = trns
@@ -1060,12 +1086,26 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
         }
     }
 
-    Ok(DecodedImage {
-        width: ihdr.width,
-        height: ihdr.height,
-        color_type: out_color,
-        pixels,
-    })
+    Ok((ihdr.width, ihdr.height, out_color, pixels))
+}
+
+/// Expand a compact decoded image into RGBA8 appended to `out`.
+fn expand_to_rgba(color_type: ColorType, src: &[u8], out: &mut Vec<u8>) {
+    out.reserve(src.len() / color_type.channels() as usize * 4);
+    match color_type {
+        ColorType::Rgba => out.extend_from_slice(src),
+        ColorType::Rgb => {
+            for c in src.as_chunks::<3>().0 {
+                out.extend_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+        }
+        ColorType::Gray => {
+            for &g in src {
+                out.extend_from_slice(&[g, g, g, 255]);
+            }
+        }
+        _ => unreachable!(),
+    }
 }
 
 /// Convenience wrapper decoding any PNG into RGBA8 `(width, height, rgba_bytes)`.
@@ -1073,24 +1113,125 @@ pub fn decode_png_rgba(src: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
     let img = decode_png_image(src)?;
     let rgba = match img.color_type {
         ColorType::Rgba => img.pixels,
-        ColorType::Rgb => {
-            let mut out = Vec::with_capacity((img.width as usize) * (img.height as usize) * 4);
-            for c in img.pixels.as_chunks::<3>().0 {
-                out.extend_from_slice(&[c[0], c[1], c[2], 255]);
-            }
+        ct => {
+            let mut out = Vec::new();
+            expand_to_rgba(ct, &img.pixels, &mut out);
             out
         }
-        ColorType::Gray => {
-            let mut out = Vec::with_capacity((img.width as usize) * (img.height as usize) * 4);
-            for &g in &img.pixels {
-                out.extend_from_slice(&[g, g, g, 255]);
-            }
-            out
-        }
-        _ => unreachable!(),
     };
     Ok((img.width, img.height, rgba))
 }
+
+/// Alias for [`decode_png_image`].
+pub fn decode(png: &[u8]) -> Result<DecodedImage, Error> {
+    decode_png_image(png)
+}
+
+/// Alias for [`decode_png_rgba`].
+pub fn decode_rgba(png: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
+    decode_png_rgba(png)
+}
+
+/// Reusable PNG decoder, the counterpart of [`Encoder`](crate::Encoder).
+///
+/// Keeps its inflate/scanline scratch and pixel buffers between calls, so
+/// decoding many images (for example map tiles) avoids repeated large
+/// allocations. Output is identical to [`decode_png_image`] /
+/// [`decode_png_rgba`].
+///
+/// The decoded-output limit defaults to [`MAX_DECODED_BYTES`] (256 MiB) and can
+/// be lowered with [`Decoder::with_max_bytes`]; values above the default are
+/// clamped to it.
+///
+/// ```
+/// use pnjet::{ColorType, BitDepth, Decoder, Encoder};
+///
+/// let mut enc = Encoder::new();
+/// let png = enc.encode(&[1, 2, 3, 4, 5, 6], 2, 1, ColorType::Rgb, BitDepth::Eight)?;
+///
+/// let mut dec = Decoder::new();
+/// let img = dec.decode(&png)?;
+/// assert_eq!((img.width(), img.height()), (2, 1));
+///
+/// // Reuse the decoder and an RGBA buffer across calls.
+/// let mut rgba = Vec::new();
+/// assert_eq!(dec.decode_rgba_into(&png, &mut rgba)?, (2, 1));
+/// assert_eq!(rgba, [1, 2, 3, 255, 4, 5, 6, 255]);
+///
+/// // Reject images whose decoded size exceeds a custom limit.
+/// let mut small = Decoder::new().with_max_bytes(4);
+/// assert!(small.decode(&png).is_err());
+/// # Ok::<(), pnjet::Error>(())
+/// ```
+#[derive(Debug)]
+pub struct Decoder {
+    max_bytes: usize,
+    filtered: Vec<u8>,
+    pixels: Vec<u8>,
+}
+
+impl Default for Decoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Decoder {
+    /// Create a decoder with the default 256 MiB decoded-size limit.
+    pub fn new() -> Self {
+        Self {
+            max_bytes: MAX_DECODED_BYTES,
+            filtered: Vec::new(),
+            pixels: Vec::new(),
+        }
+    }
+
+    /// Set the maximum decoded output size in bytes (clamped to [`MAX_DECODED_BYTES`]).
+    #[must_use]
+    pub fn with_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_bytes = max_bytes.min(MAX_DECODED_BYTES);
+        self
+    }
+
+    /// Decode a PNG like [`decode_png_image`], reusing internal inflate scratch.
+    pub fn decode(&mut self, png: &[u8]) -> Result<DecodedImage, Error> {
+        let (width, height, color_type, pixels) = decode_core(
+            png,
+            self.max_bytes,
+            &mut self.filtered,
+            std::mem::take(&mut self.pixels),
+        )?;
+        Ok(DecodedImage {
+            width,
+            height,
+            color_type,
+            pixels,
+        })
+    }
+
+    /// Decode a PNG into RGBA8, replacing the contents of `dst` and reusing its
+    /// allocation. Returns `(width, height)`. On error `dst` is left cleared.
+    pub fn decode_rgba_into(&mut self, png: &[u8], dst: &mut Vec<u8>) -> Result<(u32, u32), Error> {
+        dst.clear();
+        let (width, height, color_type, mut pixels) = decode_core(
+            png,
+            self.max_bytes,
+            &mut self.filtered,
+            std::mem::take(&mut self.pixels),
+        )?;
+        if color_type == ColorType::Rgba {
+            // Hand the RGBA pixels to the caller and keep their old buffer as scratch.
+            std::mem::swap(dst, &mut pixels);
+        } else {
+            expand_to_rgba(color_type, &pixels, dst);
+        }
+        self.pixels = pixels;
+        Ok((width, height))
+    }
+}
+
+#[cfg(test)]
+mod decoder_tests;
 
 #[cfg(test)]
 mod unfilter_tests;
