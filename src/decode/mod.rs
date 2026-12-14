@@ -825,7 +825,18 @@ fn decode_core(
     let bpp_bits = ihdr.bits_per_pixel();
     let expected_filtered = expected_filtered_bytes(&ihdr)?;
 
-    inflate_zlib_into(&compressed_idat, expected_filtered, filtered)?;
+    // `max_bytes` was already enforced against the header, so the inflate cap
+    // here is the exact filtered size: more data than the header implies is a
+    // corrupt stream (like a short one), not a size-limit violation. Inflation
+    // still stops one byte past the cap, keeping decompression bombs bounded.
+    match inflate_zlib_into(&compressed_idat, expected_filtered, filtered) {
+        Err(Error::LimitExceeded { .. }) => {
+            return Err(Error::CorruptStream {
+                reason: "inflated IDAT exceeds the size implied by the header",
+            });
+        }
+        r => r?,
+    }
     if filtered.len() != expected_filtered {
         return Err(Error::CorruptStream {
             reason: "inflated IDAT length does not match header",
@@ -856,17 +867,19 @@ fn decode_core(
     pixels.resize(out_len, 0);
     let filter_bpp = ihdr.filter_bpp();
 
+    // Like libpng, Pillow and `png`, only the low `bit_depth` bits of a gray or
+    // RGB `tRNS` key are significant; compare against the masked key so
+    // out-of-range high bits don't silently disable transparency.
+    let key_mask = u16::MAX >> (16 - ihdr.bit_depth);
+    let trns_key = |t: &[u8], i: usize| u16::from_be_bytes([t[i], t[i + 1]]) & key_mask;
     let trns_gray_key = trns
         .as_deref()
         .filter(|_| ihdr.color_type == 0)
-        .map(|t| u16::from_be_bytes([t[0], t[1]]));
-    let trns_rgb_key = trns.as_deref().filter(|_| ihdr.color_type == 2).map(|t| {
-        [
-            u16::from_be_bytes([t[0], t[1]]),
-            u16::from_be_bytes([t[2], t[3]]),
-            u16::from_be_bytes([t[4], t[5]]),
-        ]
-    });
+        .map(|t| trns_key(t, 0));
+    let trns_rgb_key = trns
+        .as_deref()
+        .filter(|_| ihdr.color_type == 2)
+        .map(|t| [trns_key(t, 0), trns_key(t, 2), trns_key(t, 4)]);
 
     let write_pixel = |pixels: &mut [u8],
                        dst_x: usize,
@@ -1264,6 +1277,9 @@ mod framing_tests;
 
 #[cfg(test)]
 mod parity_tests;
+
+#[cfg(test)]
+mod compat_tests;
 
 #[cfg(test)]
 mod filtered_limit_tests {

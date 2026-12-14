@@ -868,6 +868,9 @@ fn write_png(
     filtered: &[u8],
     out: &mut Vec<u8>,
 ) {
+    // An empty `tRNS` is invalid per libpng ("tRNS: invalid") and means the
+    // same as no `tRNS` (every entry opaque), so omit it.
+    let plte_trns = plte_trns.map(|(plte, trns)| (plte, trns.filter(|t| !t.is_empty())));
     let extra = plte_trns
         .map(|(plte, trns)| 12 + plte.len() + trns.map_or(0, |t| 12 + t.len()))
         .unwrap_or(0);
@@ -1304,6 +1307,52 @@ mod encoder_tests {
             enc.encode_indexed(&[0], 1, 1, &plte, Some(&[0; 4])),
             Err(Error::InvalidPalette { .. })
         ));
+    }
+
+    /// Chunk types of a well-framed PNG, in order.
+    fn chunk_types(png: &[u8]) -> Vec<[u8; 4]> {
+        let mut types = Vec::new();
+        let mut pos = PNG_SIG.len();
+        while pos < png.len() {
+            let len = u32::from_be_bytes(png[pos..pos + 4].try_into().unwrap()) as usize;
+            types.push(png[pos + 4..pos + 8].try_into().unwrap());
+            pos += 12 + len;
+        }
+        assert_eq!(pos, png.len());
+        types
+    }
+
+    #[test]
+    fn empty_trns_is_omitted_on_every_indexed_entry_point() {
+        let mut enc = Encoder::new();
+        let plte = [0, 0, 0, 255, 0, 0, 0, 255, 0];
+        let idx = [0u8, 1, 2, 1, 0, 2];
+        let want = [*b"IHDR", *b"PLTE", *b"IDAT", *b"IEND"];
+        let opaque = enc.encode_indexed(&idx, 3, 2, &plte, None).unwrap();
+
+        let png = enc.encode_indexed(&idx, 3, 2, &plte, Some(&[])).unwrap();
+        assert_eq!(chunk_types(&png), want);
+        assert_eq!(png, opaque);
+
+        let mut out = vec![7; 3];
+        enc.encode_indexed_into(&idx, 3, 2, &plte, Some(&[]), &mut out)
+            .unwrap();
+        assert_eq!(out, opaque);
+
+        let filtered = [0, 0, 1, 2, 0, 1, 0, 2];
+        enc.encode_indexed_prefiltered_into(&filtered, 3, 2, &plte, Some(&[]), &mut out)
+            .unwrap();
+        assert_eq!(chunk_types(&out), want);
+        let img = decode_png_image(&out).unwrap();
+        assert_eq!(img.color_type(), ColorType::Rgb);
+        assert_eq!(img.pixels(), decode_png_image(&opaque).unwrap().pixels());
+
+        // A non-empty table is still written.
+        let png = enc.encode_indexed(&idx, 3, 2, &plte, Some(&[0])).unwrap();
+        assert_eq!(
+            chunk_types(&png),
+            [*b"IHDR", *b"PLTE", *b"tRNS", *b"IDAT", *b"IEND"]
+        );
     }
 
     #[test]
