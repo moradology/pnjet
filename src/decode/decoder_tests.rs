@@ -85,3 +85,37 @@ fn root_aliases_match() {
     assert_eq!(decode(&data).unwrap(), decode_png_image(&data).unwrap());
     assert_eq!(decode_rgba(&data).unwrap(), decode_png_rgba(&data).unwrap());
 }
+
+#[test]
+fn rgba_expansion_respects_limit() {
+    // Header-only Gray8 16384x16384: 256 MiB decoded, 1 GiB as RGBA.
+    let mut hdr = Vec::new();
+    hdr.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    hdr.extend_from_slice(&13u32.to_be_bytes());
+    let mut body = b"IHDR".to_vec();
+    body.extend_from_slice(&16384u32.to_be_bytes());
+    body.extend_from_slice(&16384u32.to_be_bytes());
+    body.extend_from_slice(&[8, 0, 0, 0, 0]);
+    hdr.extend_from_slice(&body);
+    hdr.extend_from_slice(&crc32fast::hash(&body).to_be_bytes());
+    let mut dst = Vec::new();
+    assert!(matches!(
+        Decoder::new().decode_rgba_into(&hdr, &mut dst),
+        Err(Error::LimitExceeded { .. })
+    ));
+    assert!(matches!(
+        decode_png_rgba(&hdr),
+        Err(Error::LimitExceeded { .. })
+    ));
+}
+
+#[test]
+fn tiny_rgba_accepted_at_exact_limit() {
+    let mut enc = Encoder::new();
+    let data = png(&mut enc, 1, 1, ColorType::Rgba, 7);
+    let mut dec = Decoder::new().with_max_bytes(4);
+    assert_eq!(dec.decode(&data).unwrap().pixels().len(), 4);
+    let mut dst = Vec::new();
+    assert_eq!(dec.decode_rgba_into(&data, &mut dst).unwrap(), (1, 1));
+    assert_eq!(dst.len(), 4);
+}
