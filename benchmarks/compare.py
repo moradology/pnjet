@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory() as tmp:
             text = text[:text.index("    let mut dec = flate2::bufread::ZlibDecoder")].replace("use std::io::Read;", "")
             text += """
     let mut out = vec![0; max_bytes];
-    let n = CALL.map_err(|_| Error::Png("inflate".into()))?;
+    let n = CALL.map_err(|_| Error::Deflate { message: "inflate".into() })?;
     out.truncate(n);
     Ok(out)
 }

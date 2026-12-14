@@ -4,42 +4,50 @@
 handles every standard color type and bit depth (1/2/4/8/16-bit Gray, RGB,
 Indexed, GrayAlpha, RGBA; non-interlaced and Adam7), checks chunk CRCs and
 framing, caps decoded size at 256 MiB (`MAX_DECODED_BYTES`), and returns 8-bit
-pixels. The encoder compresses scanlines you have already filtered, with
-SIMD Sub-filter helpers and buffer-reuse entry points to avoid per-tile
-allocation.
-
-Extracted from [cogzilla](https://github.com/moradology/cogzilla).
+pixels. The encoder is a reusable `Encoder` that Sub-filters rows with SIMD
+and keeps its scratch and compressor state between images.
 
 ```rust
-use pnjet::{decode_png_image, decode_png_rgba, encode_filtered_png};
+use pnjet::{BitDepth, ColorType, Encoder, decode_png_image, decode_png_rgba};
 
-// One RGBA pixel. Each row starts with its PNG filter byte (0 = None).
-let row = [0, 51, 102, 153, 255];
-let png = encode_filtered_png(1, 1, 6, &row);
+// One RGBA pixel.
+let rgba = [51, 102, 153, 255];
+let mut encoder = Encoder::new();
+let png = encoder.encode(&rgba, 1, 1, ColorType::Rgba, BitDepth::Eight)?;
 
-let (width, height, rgba) = decode_png_rgba(&png).unwrap();
+let (width, height, pixels) = decode_png_rgba(&png)?;
 assert_eq!((width, height), (1, 1));
-assert_eq!(rgba, &row[1..]);
+assert_eq!(pixels, rgba);
 
-let image = decode_png_image(&png).unwrap();
-assert_eq!(image.channels, 4);
+let image = decode_png_image(&png)?;
+assert_eq!(image.color_type(), ColorType::Rgba);
+
+// Reuse the encoder and an output buffer across images.
+let mut out = Vec::new();
+encoder.encode_into(&[0, 128, 255], 3, 1, ColorType::Gray, BitDepth::Eight, &mut out)?;
+# Ok::<(), pnjet::Error>(())
 ```
 
 ## Behavior
 
-- **Decoded output** (`DecodedImage`) is always 8-bit with `channels` of
-  `1` (Gray), `3` (RGB, or Indexed without transparency) or `4` (RGBA). It is
-  never `2`: GrayAlpha expands to RGBA, as does any Gray, RGB or Indexed image
-  with effective `tRNS` transparency. 16-bit samples keep their high byte;
-  1/2/4-bit gray is scaled to the full 0–255 range. `decode_png_rgba` always
-  returns RGBA.
-- **Encoding** takes pre-filtered scanlines (a filter byte before each row).
-  Supported: Gray, RGB, GrayAlpha, RGBA at 8 or 16 bits
-  (`encode_filtered_png_depth`) and 8-bit Indexed with `PLTE`/`tRNS`
-  (`encode_indexed_png`). The `*_into` and `*_from_scratch` variants reuse
-  caller-owned buffers.
+- **Decoded output** (`DecodedImage`) is always 8-bit with a `color_type()` of
+  `Gray`, `Rgb` (RGB, or Indexed without transparency) or `Rgba`. It is never
+  `GrayAlpha`: GrayAlpha expands to RGBA, as does any Gray, RGB or Indexed
+  image with effective `tRNS` transparency. 16-bit samples keep their high
+  byte; 1/2/4-bit gray is scaled to the full 0–255 range. `decode_png_rgba`
+  always returns RGBA.
+- **Encoding** (`Encoder`) supports Gray, RGB, GrayAlpha and RGBA at 8 or 16
+  bits (`encode`, `encode_into`) and 8-bit Indexed with `PLTE`/`tRNS`
+  (`encode_indexed`, `encode_indexed_into`). Callers that filter their own
+  scanlines can use `encode_prefiltered_into` and
+  `encode_indexed_prefiltered_into`, which validate lengths and filter bytes.
+  The `*_into` methods write into a caller-owned `Vec<u8>` and reuse its
+  capacity.
+- **Errors** are a typed, `#[non_exhaustive]` `Error` enum (signature, header,
+  dimensions, chunk, CRC, limit, deflate, buffer length, palette, …).
 - **`empty_transparent_png`** returns a fully transparent `size`×`size` RGBA
-  PNG. Sizes 256 and 512 are cached after first use. It panics if `size == 0`.
+  PNG. Sizes 256 and 512 are cached after first use. It returns
+  `Error::InvalidDimensions` if `size == 0`.
 - **`dimensions`** reads width and height from the first 29 bytes of a PNG.
 
 ## Backends and targets
@@ -49,7 +57,7 @@ assert_eq!(image.channels, 4);
 | Native, default | `c-codecs` feature (default) | `libdeflater` (C), level 1 | — |
 | Native, pure Rust | `default-features = false` | `flate2` with `zlib-rs` | — |
 | `x86_64` | any | as above | SSE2 unfilter (Sub/Avg for 4-byte pixels, Paeth for 3/4-byte); AVX2 Sub filter, runtime-detected |
-| `aarch64` with NEON | any | as above | NEON Paeth unfilter (3/4-byte pixels) and Sub filter |
+| `aarch64` with NEON | any | as above | NEON Sub filter; NEON Paeth unfilter (3/4-byte pixels) on little-endian only |
 | `wasm32` | `c-codecs` has no effect | stored (uncompressed) deflate blocks | `simd128` Sub filter when enabled at compile time |
 
 Decoding always inflates with `flate2`/`zlib-rs`. On `wasm32`, encoded PNGs are
