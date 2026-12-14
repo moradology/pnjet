@@ -696,6 +696,11 @@ fn decode_core(
 ) -> Result<(u32, u32, ColorType, Vec<u8>), Error> {
     let max_bytes = max_bytes.min(MAX_DECODED_BYTES);
     let ihdr = read_ihdr_limited(src, max_bytes)?;
+    // Compressed IDAT may legitimately exceed the decoded size on tiny images
+    // (zlib framing, stored blocks), so bound it by the expected inflated size
+    // plus slack rather than by `max_bytes`.
+    let f = expected_filtered_bytes(&ihdr)?;
+    let max_idat = f.saturating_add(f / 8).saturating_add(1024);
     let mut chunks = src.get(33..).ok_or(Error::Truncated { what: "IHDR CRC" })?;
 
     enum IdatState<'a> {
@@ -770,7 +775,7 @@ fn decode_core(
                     return Err(chunk_err("non-consecutive IDAT chunks"));
                 }
                 IdatState::Before => {
-                    if payload.len() > max_bytes {
+                    if payload.len() > max_idat {
                         return Err(Error::LimitExceeded {
                             what: "compressed IDAT",
                         });
@@ -779,7 +784,7 @@ fn decode_core(
                 }
                 IdatState::Reading(data) => {
                     let total = data.len().saturating_add(payload.len());
-                    if total > max_bytes {
+                    if total > max_idat {
                         return Err(Error::LimitExceeded {
                             what: "compressed IDAT",
                         });
@@ -1108,8 +1113,25 @@ fn expand_to_rgba(color_type: ColorType, src: &[u8], out: &mut Vec<u8>) {
     }
 }
 
+/// Reject images whose RGBA8 expansion (`width * height * 4`) would exceed
+/// `max_bytes`, before any decoding or allocation happens.
+fn check_rgba_size(src: &[u8], max_bytes: usize) -> Result<(), Error> {
+    let max_bytes = max_bytes.min(MAX_DECODED_BYTES);
+    let ihdr = read_ihdr_limited(src, max_bytes)?;
+    let rgba = (ihdr.width as u64)
+        .checked_mul(ihdr.height as u64)
+        .and_then(|p| p.checked_mul(4));
+    match rgba {
+        Some(n) if n <= max_bytes as u64 => Ok(()),
+        _ => Err(Error::LimitExceeded {
+            what: "RGBA output",
+        }),
+    }
+}
+
 /// Convenience wrapper decoding any PNG into RGBA8 `(width, height, rgba_bytes)`.
 pub fn decode_png_rgba(src: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
+    check_rgba_size(src, MAX_DECODED_BYTES)?;
     let img = decode_png_image(src)?;
     let rgba = match img.color_type {
         ColorType::Rgba => img.pixels,
@@ -1213,6 +1235,7 @@ impl Decoder {
     /// allocation. Returns `(width, height)`. On error `dst` is left cleared.
     pub fn decode_rgba_into(&mut self, png: &[u8], dst: &mut Vec<u8>) -> Result<(u32, u32), Error> {
         dst.clear();
+        check_rgba_size(png, self.max_bytes)?;
         let (width, height, color_type, mut pixels) = decode_core(
             png,
             self.max_bytes,
