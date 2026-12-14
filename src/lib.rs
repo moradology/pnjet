@@ -254,12 +254,12 @@ pub(crate) fn inflate_zlib(src: &[u8], max_bytes: usize) -> Result<Vec<u8>, Erro
     Ok(out)
 }
 
-/// Like [`inflate_zlib`] but clears and reuses `out`'s allocation.
+/// Like [`inflate_zlib`] but clears and reuses `out`'s allocation. Returns the compressed bytes consumed.
 pub(crate) fn inflate_zlib_into(
     src: &[u8],
     max_bytes: usize,
     out: &mut Vec<u8>,
-) -> Result<(), Error> {
+) -> Result<usize, Error> {
     out.clear();
     let mut dec = flate2::bufread::ZlibDecoder::new(src);
     // Bounded exact reservation: deflate expands at most ~1032x, so tiny
@@ -278,11 +278,5 @@ pub(crate) fn inflate_zlib_into(
             what: "inflated data",
         });
     }
-    let consumed = dec.total_in();
-    if consumed != src.len() as u64 {
-        return Err(Error::CorruptStream {
-            reason: "trailing bytes after zlib stream in IDAT",
-        });
-    }
-    Ok(())
+    Ok(dec.total_in() as usize)
 }

@@ -712,6 +712,7 @@ fn decode_core(
     let mut palette: Option<Vec<[u8; 3]>> = None;
     let mut trns = None;
     let mut state = IdatState::Before;
+    let mut last_idat_start = 0;
     let compressed_idat = loop {
         let (kind, payload) = next_chunk(&mut chunks)?;
         match kind {
@@ -783,6 +784,9 @@ fn decode_core(
                     state = IdatState::Reading(Cow::Borrowed(payload));
                 }
                 IdatState::Reading(data) => {
+                    if !payload.is_empty() {
+                        last_idat_start = data.len();
+                    }
                     let total = data.len().saturating_add(payload.len());
                     if total > max_idat {
                         return Err(Error::LimitExceeded {
@@ -829,13 +833,19 @@ fn decode_core(
     // here is the exact filtered size: more data than the header implies is a
     // corrupt stream (like a short one), not a size-limit violation. Inflation
     // still stops one byte past the cap, keeping decompression bombs bounded.
-    match inflate_zlib_into(&compressed_idat, expected_filtered, filtered) {
+    let consumed = match inflate_zlib_into(&compressed_idat, expected_filtered, filtered) {
         Err(Error::LimitExceeded { .. }) => {
             return Err(Error::CorruptStream {
                 reason: "inflated IDAT exceeds the size implied by the header",
             });
         }
         r => r?,
+    };
+    // Unused bytes are allowed only in the IDAT where the zlib stream ends.
+    if consumed <= last_idat_start {
+        return Err(Error::CorruptStream {
+            reason: "trailing IDAT after zlib stream",
+        });
     }
     if filtered.len() != expected_filtered {
         return Err(Error::CorruptStream {

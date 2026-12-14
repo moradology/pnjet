@@ -83,7 +83,7 @@ fn rejects_non_alphabetic_chunk_types_and_nonempty_iend() {
 }
 
 #[test]
-fn rejects_trailing_bytes_after_idat_zlib_stream() {
+fn allows_unused_bytes_only_in_final_idat() {
     let png = encode_filtered_png(1, 1, 0, &[0, 42]);
     let idat_start = 33;
     let idat_len = u32::from_be_bytes(png[idat_start..idat_start + 4].try_into().unwrap()) as usize;
@@ -108,9 +108,24 @@ fn rejects_trailing_bytes_after_idat_zlib_stream() {
     let mut single_idat_trailing = png[..idat_start].to_vec();
     single_idat_trailing.extend_from_slice(&make_chunk(b"IDAT", &extended));
     single_idat_trailing.extend_from_slice(iend);
-    let err = decode_png_image(&single_idat_trailing).unwrap_err();
-    assert!(err.to_string().contains("trailing"), "{err}");
-    assert!(decode_png_rgba(&single_idat_trailing).is_err());
+    assert_eq!(
+        decode_png_image(&single_idat_trailing).unwrap(),
+        decode_png_image(&png).unwrap()
+    );
+    assert_eq!(
+        decode_png_rgba(&single_idat_trailing).unwrap(),
+        decode_png_rgba(&png).unwrap()
+    );
+
+    // The trailer can straddle chunks, with padding after its final byte.
+    let mut split = png[..idat_start].to_vec();
+    split.extend_from_slice(&make_chunk(b"IDAT", &extended[..idat_len - 1]));
+    split.extend_from_slice(&make_chunk(b"IDAT", &extended[idat_len - 1..]));
+    split.extend_from_slice(iend);
+    assert_eq!(
+        decode_png_image(&split).unwrap(),
+        decode_png_image(&png).unwrap()
+    );
 
     // 2. Second IDAT chunk carrying trailing bytes after a complete first IDAT zlib stream.
     let mut split_idat_trailing = png[..png.len() - 12].to_vec();
@@ -125,12 +140,16 @@ fn rejects_trailing_bytes_after_idat_zlib_stream() {
     let mut concat_zlib_png = png[..idat_start].to_vec();
     concat_zlib_png.extend_from_slice(&make_chunk(b"IDAT", &double_zlib));
     concat_zlib_png.extend_from_slice(iend);
-    let err = decode_png_image(&concat_zlib_png).unwrap_err();
-    assert!(err.to_string().contains("trailing"), "{err}");
+    assert_eq!(
+        decode_png_image(&concat_zlib_png).unwrap(),
+        decode_png_image(&png).unwrap()
+    );
 
-    // 4. Direct inflate_zlib with exact-cap output and a trailing byte.
-    let err = crate::inflate_zlib(&extended, 2).unwrap_err();
-    assert!(err.to_string().contains("trailing"), "{err}");
+    assert_eq!(crate::inflate_zlib(&extended, 2).unwrap(), [0, 42]);
+    // Complete scanlines alone do not establish a valid Adler-32 trailer.
+    assert!(crate::inflate_zlib(&idat_payload[..idat_len - 1], 2).is_err());
+    extended[idat_len - 1] ^= 1;
+    assert!(crate::inflate_zlib(&extended, 2).is_err());
 }
 
 #[test]
