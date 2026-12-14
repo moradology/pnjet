@@ -157,3 +157,38 @@ fn rejects_chunk_lengths_above_31bit_png_limit() {
         "expected truncated PNG chunk for 0x7FFF_FFFF, got: {err}"
     );
 }
+
+/// Build a 33-byte PNG prefix (signature + IHDR with valid CRC).
+fn ihdr_prefix(width: u32, height: u32, bit_depth: u8, color_type: u8) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&width.to_be_bytes());
+    data.extend_from_slice(&height.to_be_bytes());
+    data.extend_from_slice(&[bit_depth, color_type, 0, 0, 0]);
+    let mut crc_in = b"IHDR".to_vec();
+    crc_in.extend_from_slice(&data);
+    let mut out = PNG_SIG.to_vec();
+    out.extend_from_slice(&13u32.to_be_bytes());
+    out.extend_from_slice(&crc_in);
+    out.extend_from_slice(&crc32fast::hash(&crc_in).to_be_bytes());
+    out
+}
+
+#[test]
+fn dimensions_limit_uses_color_type_channels() {
+    // 9000x9000 grayscale = 81 MB decoded: valid.
+    assert_eq!(
+        dimensions(&ihdr_prefix(9000, 9000, 8, 0)).unwrap(),
+        (9000, 9000)
+    );
+    // Same size as RGB (243 MB) still fits; as RGBA (324 MB) does not.
+    assert!(dimensions(&ihdr_prefix(9000, 9000, 8, 2)).is_ok());
+    assert!(matches!(
+        dimensions(&ihdr_prefix(9000, 9000, 8, 6)),
+        Err(Error::LimitExceeded { .. })
+    ));
+    // RGB beyond the byte limit is still rejected.
+    assert!(matches!(
+        dimensions(&ihdr_prefix(10000, 10000, 8, 2)),
+        Err(Error::LimitExceeded { .. })
+    ));
+}
