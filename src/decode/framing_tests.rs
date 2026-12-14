@@ -192,3 +192,308 @@ fn dimensions_limit_uses_color_type_channels() {
         Err(Error::LimitExceeded { .. })
     ));
 }
+
+/// A chunk type and its payload.
+type Chunk = (&'static [u8; 4], Vec<u8>);
+
+fn make_chunk(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+    let mut chunk = Vec::with_capacity(12 + payload.len());
+    chunk.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    chunk.extend_from_slice(kind);
+    chunk.extend_from_slice(payload);
+    let mut h = crc32fast::Hasher::new();
+    h.update(kind);
+    h.update(payload);
+    chunk.extend_from_slice(&h.finalize().to_be_bytes());
+    chunk
+}
+
+/// Zlib stream (one stored block) holding the filtered scanlines of an
+/// all-zero `width`×1 image, built by hand so it does not depend on the encoder.
+fn zero_row_idat(width: u32, bit_depth: u8, color_type: u8) -> Vec<u8> {
+    let channels = match color_type {
+        0 | 3 => 1,
+        2 => 3,
+        4 => 2,
+        _ => 4,
+    };
+    let row_bytes = (width as usize * channels * bit_depth as usize).div_ceil(8);
+    let len = (1 + row_bytes) as u16; // filter byte + zero samples
+    let mut z = vec![0x78, 0x01, 0x01];
+    z.extend_from_slice(&len.to_le_bytes());
+    z.extend_from_slice(&(!len).to_le_bytes());
+    z.extend(std::iter::repeat_n(0u8, len as usize));
+    // Adler-32 of `len` zero bytes: a = 1, b = len.
+    z.extend_from_slice(&((u32::from(len) << 16) | 1).to_be_bytes());
+    z
+}
+
+/// CRC-valid PNG: signature, IHDR, `chunks` verbatim, IEND.
+fn png_from_chunks(width: u32, bit_depth: u8, color_type: u8, chunks: &[Chunk]) -> Vec<u8> {
+    let mut png = ihdr_prefix(width, 1, bit_depth, color_type);
+    for (kind, payload) in chunks {
+        png.extend_from_slice(&make_chunk(kind, payload));
+    }
+    png.extend_from_slice(&make_chunk(b"IEND", &[]));
+    png
+}
+
+/// Independent PNG validity oracle for `PLTE`/`tRNS` relative to `IHDR` and
+/// `IDAT`, written from the W3C PNG specification rather than the decoder:
+///
+/// - §5.6: `PLTE` and `tRNS` appear at most once and before the first `IDAT`;
+///   when both are present `tRNS` follows `PLTE`.
+/// - §11.2.3: `PLTE` holds 1..=256 three-byte entries, is required for colour
+///   type 3 (where it must not exceed `2^bit_depth` entries), optional for
+///   types 2 and 6, and forbidden for types 0 and 4.
+/// - §11.3.2.1: `tRNS` is forbidden for types 4 and 6, is one 2-byte sample
+///   for type 0, three 2-byte samples for type 2, and for type 3 at most one
+///   byte per palette entry ("may contain fewer").
+///
+/// `chunks` is everything between `IHDR` and `IEND`.
+fn spec_allows_plte_trns(color_type: u8, bit_depth: u8, chunks: &[Chunk]) -> bool {
+    let position = |kind: &[u8; 4]| chunks.iter().position(|(k, _)| *k == kind);
+    let count = |kind: &[u8; 4]| chunks.iter().filter(|(k, _)| *k == kind).count();
+    let Some(first_idat) = position(b"IDAT") else {
+        return false;
+    };
+    if count(b"PLTE") > 1 || count(b"tRNS") > 1 {
+        return false;
+    }
+    let plte = position(b"PLTE");
+    let trns = position(b"tRNS");
+    let mut palette_entries = None;
+    if let Some(at) = plte {
+        let len = chunks[at].1.len();
+        let max_entries = match color_type {
+            0 | 4 => return false,
+            3 => 1usize << bit_depth,
+            _ => 256,
+        };
+        if at > first_idat || len == 0 || !len.is_multiple_of(3) || len / 3 > max_entries.min(256) {
+            return false;
+        }
+        palette_entries = Some(len / 3);
+    } else if color_type == 3 {
+        return false;
+    }
+    if let Some(at) = trns {
+        let len = chunks[at].1.len();
+        if at > first_idat || plte.is_some_and(|p| p > at) {
+            return false;
+        }
+        let len_ok = match color_type {
+            0 => len == 2,
+            2 => len == 6,
+            3 => palette_entries.is_some_and(|n| len <= n),
+            _ => false,
+        };
+        if !len_ok {
+            return false;
+        }
+    }
+    true
+}
+
+/// Every chunk layout × `PLTE` length × `tRNS` length × colour type/bit depth
+/// as `(color_type, bit_depth, chunks)`. `P`/`T`/`I` are `PLTE`/`tRNS`/`IDAT`.
+fn plte_trns_matrix() -> Vec<(u8, u8, Vec<Chunk>)> {
+    const FORMATS: [(u8, &[u8]); 5] = [
+        (0, &[1, 2, 4, 8, 16]),
+        (2, &[8, 16]),
+        (3, &[1, 2, 4, 8]),
+        (4, &[8, 16]),
+        (6, &[8, 16]),
+    ];
+    // Absent, single, duplicate, swapped and after-IDAT placements.
+    const LAYOUTS: [&str; 20] = [
+        "I", "PI", "TI", "PTI", "TPI", "PPI", "TTI", "PTTI", "PPTI", "PTPI", "TPTI", "IP", "IT",
+        "PIT", "PIP", "TIP", "PTIT", "PTIP", "IPT", "ITP",
+    ];
+    // Empty, not divisible by 3, 1/2/3/4/5/16/17/255/256 entries, oversized.
+    const PLTE_LENS: [usize; 16] = [0, 1, 2, 3, 4, 6, 9, 12, 15, 48, 51, 765, 767, 768, 769, 771];
+    // Short/exact/long gray (2) and RGB (6) keys and indexed alpha tables on
+    // both sides of every palette size above.
+    const TRNS_LENS: [usize; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 255, 256, 257, 300];
+
+    let mut cases = Vec::new();
+    for (color_type, depths) in FORMATS {
+        for &bit_depth in depths {
+            let idat = zero_row_idat(1, bit_depth, color_type);
+            for layout in LAYOUTS {
+                let plte_lens = if layout.contains('P') {
+                    &PLTE_LENS[..]
+                } else {
+                    &[0]
+                };
+                let trns_lens = if layout.contains('T') {
+                    &TRNS_LENS[..]
+                } else {
+                    &[0]
+                };
+                for &plte_len in plte_lens {
+                    for &trns_len in trns_lens {
+                        let chunks = layout
+                            .bytes()
+                            .map(|slot| -> Chunk {
+                                match slot {
+                                    b'P' => (b"PLTE", vec![0x5A; plte_len]),
+                                    b'T' => (b"tRNS", vec![0; trns_len]),
+                                    _ => (b"IDAT", idat.clone()),
+                                }
+                            })
+                            .collect();
+                        cases.push((color_type, bit_depth, chunks));
+                    }
+                }
+            }
+        }
+    }
+    cases
+}
+
+#[test]
+fn plte_and_trns_validation_matches_spec_oracle() {
+    // Set to a directory to export the corpus as `<index>_<ok|bad>.png` for
+    // cross-checking against another decoder.
+    let dump_dir = std::env::var_os("PNJET_PLTE_TRNS_CORPUS_DIR").map(std::path::PathBuf::from);
+    let cases = plte_trns_matrix();
+    let (mut accepted, mut rejected) = (0, 0);
+    for (i, (color_type, bit_depth, chunks)) in cases.iter().enumerate() {
+        let png = png_from_chunks(1, *bit_depth, *color_type, chunks);
+        let allowed = spec_allows_plte_trns(*color_type, *bit_depth, chunks);
+        if let Some(dir) = &dump_dir {
+            let verdict = if allowed { "ok" } else { "bad" };
+            std::fs::write(dir.join(format!("{i:05}_{verdict}.png")), &png).unwrap();
+        }
+        let layout: Vec<String> = chunks
+            .iter()
+            .map(|(k, p)| format!("{}[{}]", String::from_utf8_lossy(*k), p.len()))
+            .collect();
+        let label = format!("color type {color_type}, bit depth {bit_depth}, {layout:?}");
+        let image = decode_png_image(&png);
+        let rgba = decode_png_rgba(&png);
+        assert_eq!(image.is_ok(), allowed, "decode_png_image: {label}");
+        assert_eq!(rgba.is_ok(), allowed, "decode_png_rgba: {label}");
+        match image {
+            Ok(_) => accepted += 1,
+            Err(err) => {
+                assert!(matches!(err, Error::InvalidChunk { .. }), "{label}: {err}");
+                rejected += 1;
+            }
+        }
+    }
+    // Both verdicts must be well represented or the matrix proves nothing.
+    assert!(accepted > 150 && rejected > 10_000, "{accepted}/{rejected}");
+}
+
+#[test]
+fn rejects_each_invalid_plte_and_trns_combination() {
+    let reason = |color_type: u8, bit_depth: u8, layout: &[(&'static [u8; 4], usize)]| {
+        let chunks: Vec<Chunk> = layout
+            .iter()
+            .map(|&(kind, len)| match kind {
+                b"IDAT" => (kind, zero_row_idat(1, bit_depth, color_type)),
+                _ => (kind, vec![0; len]),
+            })
+            .collect();
+        let png = png_from_chunks(1, bit_depth, color_type, &chunks);
+        assert!(!spec_allows_plte_trns(color_type, bit_depth, &chunks));
+        assert!(decode_png_rgba(&png).is_err());
+        decode_png_image(&png).unwrap_err().to_string()
+    };
+    let (p, t, i): (&[u8; 4], &[u8; 4], &[u8; 4]) = (b"PLTE", b"tRNS", b"IDAT");
+    for (color_type, bit_depth, layout, expected) in [
+        (3, 8, &[(p, 3), (p, 3), (i, 0)][..], "duplicate PLTE"),
+        (2, 8, &[(p, 3), (p, 3), (i, 0)], "duplicate PLTE"),
+        (3, 8, &[(p, 3), (t, 1), (t, 1), (i, 0)], "duplicate tRNS"),
+        (0, 8, &[(t, 2), (t, 2), (i, 0)], "duplicate tRNS"),
+        (3, 8, &[(p, 3), (i, 0), (p, 3)], "duplicate PLTE"),
+        (2, 8, &[(i, 0), (p, 3)], "misplaced PLTE"),
+        (0, 8, &[(i, 0), (t, 2)], "misplaced tRNS"),
+        (0, 8, &[(p, 3), (i, 0)], "PLTE chunk in grayscale"),
+        (4, 8, &[(p, 3), (i, 0)], "PLTE chunk in grayscale"),
+        (3, 8, &[(p, 0), (i, 0)], "invalid PLTE chunk length"),
+        (3, 8, &[(p, 4), (i, 0)], "invalid PLTE chunk length"),
+        (6, 16, &[(p, 771), (i, 0)], "invalid PLTE chunk length"),
+        (3, 1, &[(p, 9), (i, 0)], "more entries than bit depth"),
+        (3, 2, &[(p, 15), (i, 0)], "more entries than bit depth"),
+        (3, 4, &[(p, 51), (i, 0)], "more entries than bit depth"),
+        (3, 8, &[(t, 1), (p, 3), (i, 0)], "tRNS chunk before PLTE"),
+        (2, 8, &[(t, 6), (p, 3), (i, 0)], "tRNS chunk before PLTE"),
+        (3, 8, &[(t, 1), (i, 0)], "tRNS chunk before PLTE"),
+        (3, 8, &[(p, 6), (t, 3), (i, 0)], "invalid tRNS chunk length"),
+        (0, 8, &[(t, 1), (i, 0)], "invalid tRNS chunk length"),
+        (0, 16, &[(t, 3), (i, 0)], "invalid tRNS chunk length"),
+        (2, 8, &[(t, 5), (i, 0)], "invalid tRNS chunk length"),
+        (2, 16, &[(t, 7), (i, 0)], "invalid tRNS chunk length"),
+        (4, 8, &[(t, 2), (i, 0)], "tRNS chunk in PNG with alpha"),
+        (6, 8, &[(t, 6), (i, 0)], "tRNS chunk in PNG with alpha"),
+        (3, 8, &[(i, 0)], "missing PLTE"),
+    ] {
+        let err = reason(color_type, bit_depth, layout);
+        assert!(
+            err.contains(expected),
+            "color type {color_type}: {err:?} lacks {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn valid_plte_and_trns_still_decode_to_the_right_pixels() {
+    let decode = |bit_depth: u8, color_type: u8, extra: &[(&'static [u8; 4], &[u8])]| {
+        let mut chunks: Vec<Chunk> = extra.iter().map(|&(k, p)| (k, p.to_vec())).collect();
+        chunks.push((b"IDAT", zero_row_idat(1, bit_depth, color_type)));
+        assert!(spec_allows_plte_trns(color_type, bit_depth, &chunks));
+        let image = decode_png_image(&png_from_chunks(1, bit_depth, color_type, &chunks)).unwrap();
+        (image.color_type(), image.pixels().to_vec())
+    };
+    let plte: &[u8] = &[10, 20, 30, 40, 50, 60];
+
+    // Gray and RGB colour keys: a matching sample becomes transparent.
+    assert_eq!(decode(8, 0, &[]), (ColorType::Gray, vec![0]));
+    assert_eq!(
+        decode(8, 0, &[(b"tRNS", &[0, 0])]),
+        (ColorType::Rgba, vec![0; 4])
+    );
+    assert_eq!(
+        decode(16, 0, &[(b"tRNS", &[0, 1])]),
+        (ColorType::Rgba, vec![0, 0, 0, 255])
+    );
+    assert_eq!(
+        decode(8, 2, &[(b"tRNS", &[0; 6])]),
+        (ColorType::Rgba, vec![0; 4])
+    );
+    // A suggested palette on truecolour images is accepted and ignored,
+    // whatever its size relative to the bit depth.
+    assert_eq!(
+        decode(8, 2, &[(b"PLTE", &[7; 768])]),
+        (ColorType::Rgb, vec![0; 3])
+    );
+    assert_eq!(
+        decode(16, 6, &[(b"PLTE", plte)]),
+        (ColorType::Rgba, vec![0; 4])
+    );
+    assert_eq!(
+        decode(8, 2, &[(b"PLTE", plte), (b"tRNS", &[0, 0, 0, 0, 0, 9])]),
+        (ColorType::Rgba, vec![0, 0, 0, 255])
+    );
+    // Indexed: full-size palette for the bit depth, and tRNS tables that are
+    // empty, shorter than, or as long as the palette.
+    assert_eq!(
+        decode(1, 3, &[(b"PLTE", plte)]),
+        (ColorType::Rgb, vec![10, 20, 30])
+    );
+    assert_eq!(
+        decode(1, 3, &[(b"PLTE", plte), (b"tRNS", &[])]),
+        (ColorType::Rgb, vec![10, 20, 30])
+    );
+    assert_eq!(
+        decode(1, 3, &[(b"PLTE", plte), (b"tRNS", &[77])]),
+        (ColorType::Rgba, vec![10, 20, 30, 77])
+    );
+    assert_eq!(
+        decode(1, 3, &[(b"PLTE", plte), (b"tRNS", &[255, 0])]),
+        (ColorType::Rgba, vec![10, 20, 30, 255])
+    );
+}
