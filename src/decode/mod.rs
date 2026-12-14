@@ -524,6 +524,45 @@ fn validate_ihdr(data: &[u8]) -> Result<Ihdr, Error> {
     })
 }
 
+/// Upper bound on the filtered scanline buffer for an image whose decoded
+/// output fits in [`MAX_DECODED_BYTES`].
+///
+/// Raw samples are at most twice the size of the decoded output (16-bit
+/// samples are narrowed to 8 bits), plus one filter byte per row. Interlaced
+/// images add per-pass filter bytes, bounded by 7 per row.
+fn max_filtered_bytes(height: u32) -> Option<usize> {
+    MAX_DECODED_BYTES
+        .checked_mul(2)?
+        .checked_add((height as usize).checked_mul(7)?)
+}
+
+/// Exact size of the inflated (filtered) IDAT data implied by the header,
+/// rejected if it exceeds [`max_filtered_bytes`].
+fn expected_filtered_bytes(ihdr: &Ihdr) -> Result<usize, Error> {
+    let bpp_bits = ihdr.bits_per_pixel();
+    if ihdr.interlace == 0 {
+        pass_filtered_bytes(ihdr.width, ihdr.height, bpp_bits)
+    } else {
+        let mut sum = Some(0usize);
+        for p in 0..7 {
+            let pw = ihdr
+                .width
+                .saturating_sub(ADAM7_X0[p])
+                .div_ceil(ADAM7_XSTEP[p]);
+            let ph = ihdr
+                .height
+                .saturating_sub(ADAM7_Y0[p])
+                .div_ceil(ADAM7_YSTEP[p]);
+            sum = sum.and_then(|acc| acc.checked_add(pass_filtered_bytes(pw, ph, bpp_bits)?));
+        }
+        sum
+    }
+    .filter(|&b| b > 0 && max_filtered_bytes(ihdr.height).is_some_and(|m| b <= m))
+    .ok_or(Error::LimitExceeded {
+        what: "filtered scanline buffer",
+    })
+}
+
 fn pass_filtered_bytes(pw: u32, ph: u32, bpp_bits: usize) -> Option<usize> {
     if pw == 0 || ph == 0 {
         return Some(0);
@@ -715,27 +754,7 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
         return Err(chunk_err("indexed PNG missing PLTE chunk"));
     }
     let bpp_bits = ihdr.bits_per_pixel();
-    let expected_filtered = if ihdr.interlace == 0 {
-        pass_filtered_bytes(ihdr.width, ihdr.height, bpp_bits)
-    } else {
-        let mut sum = Some(0usize);
-        for p in 0..7 {
-            let pw = ihdr
-                .width
-                .saturating_sub(ADAM7_X0[p])
-                .div_ceil(ADAM7_XSTEP[p]);
-            let ph = ihdr
-                .height
-                .saturating_sub(ADAM7_Y0[p])
-                .div_ceil(ADAM7_YSTEP[p]);
-            sum = sum.and_then(|acc| acc.checked_add(pass_filtered_bytes(pw, ph, bpp_bits)?));
-        }
-        sum
-    }
-    .filter(|&b| b > 0 && b <= MAX_DECODED_BYTES)
-    .ok_or(Error::LimitExceeded {
-        what: "filtered scanline buffer",
-    })?;
+    let expected_filtered = expected_filtered_bytes(&ihdr)?;
 
     let mut filtered = inflate_zlib(&compressed_idat, expected_filtered)?;
     if filtered.len() != expected_filtered {
@@ -1002,3 +1021,59 @@ mod unfilter_tests;
 
 #[cfg(test)]
 mod framing_tests;
+
+#[cfg(test)]
+mod filtered_limit_tests {
+    use super::*;
+
+    fn ihdr(width: u32, height: u32, bit_depth: u8, color_type: u8, interlace: u8) -> Ihdr {
+        Ihdr {
+            width,
+            height,
+            bit_depth,
+            color_type,
+            interlace,
+        }
+    }
+
+    #[test]
+    fn valid_256_mib_images_pass_filtered_check() {
+        for (w, h, depth, ct) in [
+            (8192, 8192, 8, 6),   // RGBA8
+            (16384, 16384, 8, 0), // Gray8
+            (8192, 4096, 16, 6),  // RGBA16
+            (16384, 8192, 16, 2), // RGB16 (3 out channels = 384 MiB? rejected earlier)
+        ] {
+            let ih = ihdr(w, h, depth, ct, 0);
+            let out = (w as usize) * (h as usize);
+            let ch = if ct == 0 {
+                1
+            } else if ct == 2 {
+                3
+            } else {
+                4
+            };
+            if out * ch > MAX_DECODED_BYTES {
+                continue;
+            }
+            assert!(
+                expected_filtered_bytes(&ih).is_ok(),
+                "{w}x{h} depth {depth} ct {ct}"
+            );
+            let ih = ihdr(w, h, depth, ct, 1);
+            assert!(expected_filtered_bytes(&ih).is_ok(), "interlaced {w}x{h}");
+        }
+    }
+
+    #[test]
+    fn rgba16_at_limit_exceeds_old_cap_but_passes() {
+        let ih = ihdr(8192, 8192, 16, 6, 0);
+        // 8192*8192*4 = 256 MiB output; filtered is ~512 MiB.
+        assert!(expected_filtered_bytes(&ih).unwrap() > MAX_DECODED_BYTES);
+    }
+
+    #[test]
+    fn filtered_bound_matches_worst_case() {
+        assert_eq!(max_filtered_bytes(10), Some(2 * MAX_DECODED_BYTES + 70));
+    }
+}
