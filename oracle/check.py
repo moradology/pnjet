@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "cases").write_text("\n".join(manifest))
     for flags in ([], ["--no-default-features"]):
         subprocess.run(
-            ["cargo", "run", "--locked", "--example", "png_oracle", *flags, "--", tmp],
+            ["cargo", "run", "--example", "png_oracle", *flags, "--", tmp],
             check=True,
         )
         for path, reference in expected:
