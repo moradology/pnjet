@@ -609,11 +609,27 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
         match kind {
             b"IHDR" => return Err(chunk_err("duplicate IHDR chunk")),
             b"PLTE" => {
+                if palette.is_some() {
+                    return Err(chunk_err("duplicate PLTE chunk"));
+                }
                 if !matches!(state, IdatState::Before) {
                     return Err(chunk_err("misplaced PLTE chunk"));
                 }
+                if trns.is_some() {
+                    return Err(chunk_err("tRNS chunk before PLTE chunk"));
+                }
+                if matches!(ihdr.color_type, 0 | 4) {
+                    return Err(chunk_err("PLTE chunk in grayscale PNG"));
+                }
                 if payload.is_empty() || !payload.len().is_multiple_of(3) || payload.len() > 768 {
                     return Err(chunk_err("invalid PLTE chunk length"));
+                }
+                // Indexed images cannot address more than 2^bit_depth entries;
+                // for RGB/RGBA the chunk is a suggested palette of 1..=256 entries.
+                if ihdr.color_type == 3 && payload.len() / 3 > 1 << ihdr.bit_depth {
+                    return Err(chunk_err(
+                        "PLTE chunk has more entries than bit depth allows",
+                    ));
                 }
                 let entries = payload
                     .chunks_exact(3)
@@ -622,10 +638,26 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
                 palette = Some(entries);
             }
             b"tRNS" => {
+                if trns.is_some() {
+                    return Err(chunk_err("duplicate tRNS chunk"));
+                }
                 if !matches!(state, IdatState::Before) {
                     return Err(chunk_err("misplaced tRNS chunk"));
                 }
-                if payload.len() > 256 {
+                let valid_len = match ihdr.color_type {
+                    0 => payload.len() == 2,
+                    2 => payload.len() == 6,
+                    3 => {
+                        // One alpha byte per palette entry; fewer (even none) is
+                        // allowed and leaves the remaining entries opaque.
+                        let Some(pal) = &palette else {
+                            return Err(chunk_err("tRNS chunk before PLTE chunk"));
+                        };
+                        payload.len() <= pal.len()
+                    }
+                    _ => return Err(chunk_err("tRNS chunk in PNG with alpha channel")),
+                };
+                if !valid_len {
                     return Err(chunk_err("invalid tRNS chunk length"));
                 }
                 trns = Some(payload.to_vec());
@@ -714,9 +746,8 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
 
     let has_trns = trns.as_ref().is_some_and(|t| match ihdr.color_type {
         3 => t.iter().any(|&a| a < 255),
-        0 => t.len() >= 2,
-        2 => t.len() >= 6,
-        _ => false,
+        // Chunk parsing only keeps an exact-length gray (2) or RGB (6) key.
+        _ => true,
     });
     let out_color = match ihdr.color_type {
         0 if !has_trns => ColorType::Gray,
@@ -738,18 +769,15 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
 
     let trns_gray_key = trns
         .as_deref()
-        .filter(|t| ihdr.color_type == 0 && t.len() >= 2)
+        .filter(|_| ihdr.color_type == 0)
         .map(|t| u16::from_be_bytes([t[0], t[1]]));
-    let trns_rgb_key = trns
-        .as_deref()
-        .filter(|t| ihdr.color_type == 2 && t.len() >= 6)
-        .map(|t| {
-            [
-                u16::from_be_bytes([t[0], t[1]]),
-                u16::from_be_bytes([t[2], t[3]]),
-                u16::from_be_bytes([t[4], t[5]]),
-            ]
-        });
+    let trns_rgb_key = trns.as_deref().filter(|_| ihdr.color_type == 2).map(|t| {
+        [
+            u16::from_be_bytes([t[0], t[1]]),
+            u16::from_be_bytes([t[2], t[3]]),
+            u16::from_be_bytes([t[4], t[5]]),
+        ]
+    });
 
     let write_pixel = |pixels: &mut [u8],
                        dst_x: usize,
