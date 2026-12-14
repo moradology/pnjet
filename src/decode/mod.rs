@@ -498,15 +498,22 @@ fn validate_ihdr(data: &[u8]) -> Result<Ihdr, Error> {
             reason: "unsupported compression, filter or interlace method",
         });
     }
-    // Bound worst-case RGBA8 output buffer (`width * height * 4`).
-    let out_bound = (width as usize)
+    // Header-level bound using the smallest output layout this color type can
+    // decode to (Gray -> 1 channel, RGB/Indexed -> 3, GrayAlpha/RGBA -> 4).
+    // Whether `tRNS` widens the output to RGBA is unknown until later chunks,
+    // so `decode_png_image` re-checks the exact size before allocating.
+    let min_out_channels: usize = match color_type {
+        0 => 1,
+        2 | 3 => 3,
+        _ => 4,
+    };
+    (width as usize)
         .checked_mul(height as usize)
-        .and_then(|px| px.checked_mul(4))
+        .and_then(|px| px.checked_mul(min_out_channels))
         .filter(|&b| b > 0 && b <= MAX_DECODED_BYTES)
         .ok_or(Error::LimitExceeded {
             what: "decoded output",
         })?;
-    let _ = out_bound;
 
     Ok(Ihdr {
         width,
@@ -719,7 +726,14 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
     let w = ihdr.width as usize;
     let h = ihdr.height as usize;
     let ch = out_color.channels() as usize;
-    let mut pixels = vec![0u8; w * h * ch];
+    let out_len = w
+        .checked_mul(h)
+        .and_then(|px| px.checked_mul(ch))
+        .filter(|&b| b <= MAX_DECODED_BYTES)
+        .ok_or(Error::LimitExceeded {
+            what: "decoded output",
+        })?;
+    let mut pixels = vec![0u8; out_len];
     let filter_bpp = ihdr.filter_bpp();
 
     let trns_gray_key = trns

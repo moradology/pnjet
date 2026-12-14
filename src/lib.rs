@@ -111,7 +111,9 @@ impl DecodedImage {
         self.color_type
     }
 
-    /// Channels per pixel: `1`, `3` or `4`.
+    /// Channels per pixel: `1` (Gray), `3` (RGB) or `4` (RGBA).
+    ///
+    /// GrayAlpha input decodes to RGBA, so this is `4` for it (not `2`).
     pub fn channels(&self) -> u8 {
         self.color_type.channels()
     }
