@@ -28,7 +28,9 @@ pub struct DecodedImage {
     pub width: u32,
     /// Image height in pixels.
     pub height: u32,
-    /// Channel count (`1` = Gray, `2` = GrayAlpha, `3` = RGB, `4` = RGBA).
+    /// Output channel count: `1` (Gray), `3` (RGB), or `4` (RGBA). Never `2`:
+    /// GrayAlpha input expands to RGBA, and any input with effective `tRNS`
+    /// transparency (Gray, RGB, or Indexed) is also returned as RGBA.
     pub channels: u8,
     /// Tightly packed row-major 8-bit pixel bytes (`width * height * channels`).
     pub pixels: Vec<u8>,

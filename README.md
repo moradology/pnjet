@@ -1,32 +1,86 @@
 # `pnjet`
 
-Fast, bounded PNG decoder (SIMD unfiltering, 1/2/4/8/16-bit Gray/RGB/Indexed/GrayAlpha/RGBA, Adam7) and fast PNG encoder (SIMD Sub filtering, scratch-buffer reuse, indexed/RGBA/RGB/GA/Gray, `libdeflater` on native + pure-Rust `zlib-rs` fallback).
+`pnjet` is a PNG encoder and decoder for tile-serving workloads. The decoder
+handles every standard color type and bit depth (1/2/4/8/16-bit Gray, RGB,
+Indexed, GrayAlpha, RGBA; non-interlaced and Adam7), checks chunk CRCs and
+framing, caps decoded size at 256 MiB (`MAX_DECODED_BYTES`), and returns 8-bit
+pixels. The encoder compresses scanlines you have already filtered, with
+SIMD Sub-filter helpers and buffer-reuse entry points to avoid per-tile
+allocation.
 
-The default native build enables `c-codecs`. Use `default-features = false` for pure Rust. WebAssembly builds use the Rust backend automatically.
+Extracted from [cogzilla](https://github.com/moradology/cogzilla).
 
 ```rust
-use pnjet::{decode_png_rgba, encode_filtered_png};
+use pnjet::{decode_png_image, decode_png_rgba, encode_filtered_png};
 
 // One RGBA pixel. Each row starts with its PNG filter byte (0 = None).
 let row = [0, 51, 102, 153, 255];
 let png = encode_filtered_png(1, 1, 6, &row);
+
 let (width, height, rgba) = decode_png_rgba(&png).unwrap();
 assert_eq!((width, height), (1, 1));
 assert_eq!(rgba, &row[1..]);
+
+let image = decode_png_image(&png).unwrap();
+assert_eq!(image.channels, 4);
 ```
 
-Requires Rust 1.88 or later. Licensed under MIT or Apache-2.0 at your option.
+## Behavior
 
-## Release verification
+- **Decoded output** (`DecodedImage`) is always 8-bit with `channels` of
+  `1` (Gray), `3` (RGB, or Indexed without transparency) or `4` (RGBA). It is
+  never `2`: GrayAlpha expands to RGBA, as does any Gray, RGB or Indexed image
+  with effective `tRNS` transparency. 16-bit samples keep their high byte;
+  1/2/4-bit gray is scaled to the full 0–255 range. `decode_png_rgba` always
+  returns RGBA.
+- **Encoding** takes pre-filtered scanlines (a filter byte before each row).
+  Supported: Gray, RGB, GrayAlpha, RGBA at 8 or 16 bits
+  (`encode_filtered_png_depth`) and 8-bit Indexed with `PLTE`/`tRNS`
+  (`encode_indexed_png`). The `*_into` and `*_from_scratch` variants reuse
+  caller-owned buffers.
+- **`empty_transparent_png`** returns a fully transparent `size`×`size` RGBA
+  PNG. Sizes 256 and 512 are cached after first use. It panics if `size == 0`.
+- **`dimensions`** reads width and height from the first 29 bytes of a PNG.
 
-Run the [oracle workflow](https://github.com/moradology/pnjet/actions/workflows/oracle.yml)
-manually on the candidate revision before tagging. Require a successful
-**Verify release candidate** job on that same commit and its `v*` tag before
-publishing. The job requires the independent comparison to pass and runs
-`cargo publish --dry-run`. It does not publish.
+## Backends and targets
 
-Keep reference versions pinned and inputs reproducible. When updating a
-reference, review fixture differences and document any tolerance or intentional
-deviation alongside the comparison.
+| Target | Build | Compression (encode) | SIMD |
+| --- | --- | --- | --- |
+| Native, default | `c-codecs` feature (default) | `libdeflater` (C), level 1 | — |
+| Native, pure Rust | `default-features = false` | `flate2` with `zlib-rs` | — |
+| `x86_64` | any | as above | SSE2 unfilter (Sub/Avg for 4-byte pixels, Paeth for 3/4-byte); AVX2 Sub filter, runtime-detected |
+| `aarch64` with NEON | any | as above | NEON Paeth unfilter (3/4-byte pixels) and Sub filter |
+| `wasm32` | `c-codecs` has no effect | stored (uncompressed) deflate blocks | `simd128` Sub filter when enabled at compile time |
 
-Run `uv run --no-project --python 3.12 oracle/check.py` for both compression backends. Compare exact samples against libpng across filters, odd widths, bit depths and color types. Decode checks account for high-byte conversion of 16-bit input and gray-alpha expansion. PyPNG supplies interlaced inputs.
+Decoding always inflates with `flate2`/`zlib-rs`. On `wasm32`, encoded PNGs are
+valid but uncompressed; this trades size for speed for in-memory browser use.
+Other targets use portable scalar code.
+
+## Safety
+
+`unsafe` is used only for SIMD intrinsics. Library code (excluding tests) has
+14 `unsafe` sites: 3 `unsafe fn` (the AVX2 Sub filter and the SSE2/NEON Paeth
+step helpers) and 11 `unsafe` blocks around SSE2, AVX2, NEON and `simd128`
+loads, stores and arithmetic. All but the `simd128` block carry a `SAFETY`
+comment. Unit tests add 4 more `unsafe` calls that compare the AVX2 path with the scalar one. All
+other code, including PNG parsing, inflate and framing, is safe Rust.
+
+## Verification
+
+[`oracle/check.py`](oracle/check.py) compares exact samples against libpng
+(via `imagecodecs`) across all filter types, odd widths, bit depths and color
+types, using PyPNG for Adam7 inputs. It runs both compression backends:
+
+```sh
+uv run --no-project --python 3.12 oracle/check.py
+```
+
+Before tagging a release, run the [oracle workflow](https://github.com/moradology/pnjet/actions/workflows/oracle.yml)
+manually on the candidate commit. Its **Verify release candidate** job requires
+the differential check to pass on that commit and runs
+`cargo publish --dry-run`; it does not publish.
+
+## License
+
+Requires Rust 1.88 or later. Licensed under either of MIT or Apache-2.0 at
+your option.
