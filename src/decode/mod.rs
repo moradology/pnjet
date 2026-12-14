@@ -71,7 +71,7 @@ fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
 
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-unsafe fn paeth_step_sse2(
+fn paeth_step_sse2(
     a: std::arch::x86_64::__m128i,
     b: std::arch::x86_64::__m128i,
     c: std::arch::x86_64::__m128i,
@@ -201,7 +201,7 @@ fn unfilter_paeth_sse2<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
     target_feature = "neon"
 ))]
 #[inline(always)]
-unsafe fn paeth_step_neon(
+fn paeth_step_neon(
     a: std::arch::aarch64::int16x4_t,
     b: std::arch::aarch64::int16x4_t,
     c: std::arch::aarch64::int16x4_t,

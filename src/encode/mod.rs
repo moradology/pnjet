@@ -272,8 +272,8 @@ unsafe fn filter_sub_avx2<const BPP: usize, const SHIFT: i32>(src: &[u8], out: &
     let len = src.len();
     let mut i = 0usize;
     // SAFETY: `i + 16 <= len <= out.len()` and `len == src.len()`, so both 16-byte unaligned
-    // load/store accesses stay strictly within `src` and `out`. AVX2 is guaranteed by
-    // `#[target_feature(enable = "avx2")]`.
+    // load/store accesses stay strictly within `src` and `out`. The caller verifies AVX2
+    // support before entering this `#[target_feature]` function.
     unsafe {
         let mut prev = _mm_setzero_si128();
         while i + 16 <= len {
@@ -992,6 +992,7 @@ mod filter_sub_tests {
                 );
 
                 avx.fill(0xDD);
+                // SAFETY: AVX2 availability verified above; `avx.len() == src.len()`.
                 unsafe { filter_sub_avx2::<2, 14>(&src, &mut avx) };
                 assert_eq!(
                     &avx,
@@ -1000,6 +1001,7 @@ mod filter_sub_tests {
                 );
 
                 avx.fill(0xDD);
+                // SAFETY: AVX2 availability verified above; `avx.len() == src.len()`.
                 unsafe { filter_sub_avx2::<3, 13>(&src, &mut avx) };
                 assert_eq!(
                     &avx,
@@ -1008,6 +1010,7 @@ mod filter_sub_tests {
                 );
 
                 avx.fill(0xDD);
+                // SAFETY: AVX2 availability verified above; `avx.len() == src.len()`.
                 unsafe { filter_sub_avx2::<4, 12>(&src, &mut avx) };
                 assert_eq!(
                     &avx,
