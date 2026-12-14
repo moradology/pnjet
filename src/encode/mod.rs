@@ -485,6 +485,41 @@ fn filter_sub_scalar_row(src: &[u8], dst_filtered: &mut [u8], bpp: usize) {
     }
 }
 
+fn check_prefiltered_format(color: ColorType, depth: BitDepth) -> Result<(), Error> {
+    use {BitDepth as D, ColorType as C};
+    match (color, depth) {
+        (C::Gray, D::One | D::Two | D::Four | D::Eight | D::Sixteen)
+        | (C::Rgb | C::GrayAlpha | C::Rgba, D::Eight | D::Sixteen) => Ok(()),
+        _ => Err(Error::UnsupportedFormat {
+            color_type: color.png_code(),
+            bit_depth: depth.bits(),
+        }),
+    }
+}
+
+fn prefiltered_layout(
+    width: u32,
+    height: u32,
+    color: ColorType,
+    depth: BitDepth,
+) -> Result<(usize, usize), Error> {
+    check_prefiltered_format(color, depth)?;
+    let max = crate::MAX_PNG_CHUNK_LEN as u32;
+    if width == 0 || height == 0 || width > max || height > max {
+        return Err(Error::InvalidDimensions { width, height });
+    }
+    let bits_per_pixel = color.channels() as usize * depth.bits() as usize;
+    let too_big = Error::LimitExceeded { what: "image" };
+    let row_bits = (width as usize)
+        .checked_mul(bits_per_pixel)
+        .ok_or(too_big.clone())?;
+    let row_bytes = row_bits.div_ceil(8);
+    let filtered_len = (row_bytes + 1)
+        .checked_mul(height as usize)
+        .ok_or(too_big)?;
+    Ok((row_bytes, filtered_len))
+}
+
 fn check_format(color: ColorType, depth: BitDepth) -> Result<(), Error> {
     use {BitDepth as D, ColorType as C};
     match (color, depth) {
@@ -735,7 +770,7 @@ impl Encoder {
                 bit_depth: depth.bits(),
             });
         }
-        let (_, row_bytes, filtered_len) = layout(width, height, color, depth)?;
+        let (row_bytes, filtered_len) = prefiltered_layout(width, height, color, depth)?;
         check_len(filtered_len, filtered.len())?;
         check_filter_bytes(filtered, row_bytes)?;
         let ihdr = build_ihdr(width, height, depth.bits(), color.png_code());
