@@ -1,5 +1,17 @@
 use super::*;
-use crate::encode_filtered_png;
+use crate::{BitDepth, Encoder};
+
+fn encode_filtered_png(width: u32, height: u32, color_type: u8, filtered: &[u8]) -> Vec<u8> {
+    let color = match color_type {
+        0 => ColorType::Gray,
+        _ => unreachable!(),
+    };
+    let mut out = Vec::new();
+    Encoder::new()
+        .encode_prefiltered_into(filtered, width, height, color, BitDepth::Eight, &mut out)
+        .unwrap();
+    out
+}
 
 #[test]
 fn dimensions_checks_framing_and_accepts_a_header_prefix() {
@@ -35,7 +47,10 @@ fn only_unknown_ancillary_chunks_can_be_skipped() {
     };
     // Immediately after IHDR and immediately before the 12-byte IEND.
     for at in [33, png.len() - 12] {
-        assert_eq!(decode_png_image(&insert(at, b"aBCD")).unwrap().pixels, [42]);
+        assert_eq!(
+            decode_png_image(&insert(at, b"aBCD")).unwrap().pixels(),
+            [42]
+        );
         let bad = insert(at, b"ABCD");
         assert!(
             decode_png_image(&bad)

@@ -7,7 +7,11 @@
 
 use std::borrow::Cow;
 
-use crate::{DecodedImage, Error, MAX_DECODED_BYTES, inflate_zlib};
+use crate::{ColorType, DecodedImage, Error, MAX_DECODED_BYTES, inflate_zlib};
+
+fn chunk_err(reason: &'static str) -> Error {
+    Error::InvalidChunk { reason }
+}
 
 const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const MAX_PNG_DIM: u32 = 16_384;
@@ -139,7 +143,11 @@ fn unfilter_avg4_sse2(row: &mut [u8], prev: &[u8]) {
 
 #[cfg(any(
     target_arch = "x86_64",
-    all(target_arch = "aarch64", target_feature = "neon")
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
 ))]
 #[inline(always)]
 fn load_px_u32<const BPP: usize>(px: &[u8]) -> u32 {
@@ -153,7 +161,11 @@ fn load_px_u32<const BPP: usize>(px: &[u8]) -> u32 {
 
 #[cfg(any(
     target_arch = "x86_64",
-    all(target_arch = "aarch64", target_feature = "neon")
+    all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon"
+    )
 ))]
 #[inline(always)]
 fn store_px_u32<const BPP: usize>(dst: &mut [u8], val: u32) {
@@ -183,7 +195,11 @@ fn unfilter_paeth_sse2<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
     }
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
 #[inline(always)]
 unsafe fn paeth_step_neon(
     a: std::arch::aarch64::int16x4_t,
@@ -205,7 +221,12 @@ unsafe fn paeth_step_neon(
     }
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon"
+))]
+// Little-endian only: `vcreate_u8` / `vget_lane_u32` lane order assumes LE byte order (#26).
 fn unfilter_paeth_neon<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
     use std::arch::aarch64::*;
     // SAFETY: Compiled only when `target_feature = "neon"` is enabled on `aarch64`;
@@ -343,22 +364,38 @@ fn unfilter_paeth(row: &mut [u8], prev: &[u8], bpp: usize) {
         3 => {
             #[cfg(target_arch = "x86_64")]
             unfilter_paeth_sse2::<3>(row, prev);
-            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             unfilter_paeth_neon::<3>(row, prev);
             #[cfg(not(any(
                 target_arch = "x86_64",
-                all(target_arch = "aarch64", target_feature = "neon")
+                all(
+                    target_arch = "aarch64",
+                    target_endian = "little",
+                    target_feature = "neon"
+                )
             )))]
             unfilter_paeth_scalar_n::<3>(row, prev);
         }
         4 => {
             #[cfg(target_arch = "x86_64")]
             unfilter_paeth_sse2::<4>(row, prev);
-            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            ))]
             unfilter_paeth_neon::<4>(row, prev);
             #[cfg(not(any(
                 target_arch = "x86_64",
-                all(target_arch = "aarch64", target_feature = "neon")
+                all(
+                    target_arch = "aarch64",
+                    target_endian = "little",
+                    target_feature = "neon"
+                )
             )))]
             unfilter_paeth_scalar_n::<4>(row, prev);
         }
@@ -397,7 +434,7 @@ fn unfilter_scanline(filter: u8, row: &mut [u8], prev: &[u8], bpp: usize) -> Res
             unfilter_paeth(row, prev, bpp);
             Ok(())
         }
-        other => Err(Error::Png(format!("unsupported PNG row filter {other}"))),
+        other => Err(Error::InvalidFilterType(other)),
     }
 }
 
@@ -411,27 +448,29 @@ pub fn dimensions(src: &[u8]) -> Result<(u32, u32), Error> {
 
 fn read_ihdr(src: &[u8]) -> Result<Ihdr, Error> {
     let Some(prefix) = src.first_chunk::<29>() else {
-        return Err(Error::Png("truncated PNG header".into()));
+        return Err(Error::Truncated { what: "header" });
     };
     if prefix[..8] != PNG_SIG {
-        return Err(Error::Png("invalid PNG signature".into()));
+        return Err(Error::InvalidSignature);
     }
     if prefix[8..12] != 13u32.to_be_bytes() || &prefix[12..16] != b"IHDR" {
-        return Err(Error::Png(
-            "expected 13-byte IHDR as first PNG chunk".into(),
-        ));
+        return Err(Error::InvalidHeader {
+            reason: "expected 13-byte IHDR as first chunk",
+        });
     }
     if let Some(crc) = src[29..].first_chunk::<4>()
         && crc32fast::hash(&prefix[12..]) != u32::from_be_bytes(*crc)
     {
-        return Err(Error::Png("PNG CRC mismatch in chunk IHDR".into()));
+        return Err(Error::CrcMismatch { chunk: *b"IHDR" });
     }
     validate_ihdr(&prefix[16..])
 }
 
 fn validate_ihdr(data: &[u8]) -> Result<Ihdr, Error> {
     if data.len() != 13 {
-        return Err(Error::Png("invalid IHDR length".into()));
+        return Err(Error::InvalidHeader {
+            reason: "invalid IHDR length",
+        });
     }
     let width = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
     let height = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
@@ -442,30 +481,31 @@ fn validate_ihdr(data: &[u8]) -> Result<Ihdr, Error> {
     let interlace = data[12];
 
     if width == 0 || height == 0 || width > MAX_PNG_DIM || height > MAX_PNG_DIM {
-        return Err(Error::Png(format!(
-            "PNG dimensions {width}x{height} out of allowed bounds"
-        )));
+        return Err(Error::InvalidDimensions { width, height });
     }
     let valid_combo = matches!(
         (color_type, bit_depth),
         (0, 1 | 2 | 4 | 8 | 16) | (2, 8 | 16) | (3, 1 | 2 | 4 | 8) | (4, 8 | 16) | (6, 8 | 16)
     );
     if !valid_combo {
-        return Err(Error::Png(format!(
-            "unsupported PNG color_type={color_type} bit_depth={bit_depth}"
-        )));
+        return Err(Error::UnsupportedFormat {
+            color_type,
+            bit_depth,
+        });
     }
     if compression != 0 || filter != 0 || interlace > 1 {
-        return Err(Error::Png(format!(
-            "unsupported PNG compression={compression} filter={filter} interlace={interlace}"
-        )));
+        return Err(Error::InvalidHeader {
+            reason: "unsupported compression, filter or interlace method",
+        });
     }
     // Bound worst-case RGBA8 output buffer (`width * height * 4`).
     let out_bound = (width as usize)
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(4))
         .filter(|&b| b > 0 && b <= MAX_DECODED_BYTES)
-        .ok_or_else(|| Error::Png("PNG output size exceeds decoded tile limit".into()))?;
+        .ok_or(Error::LimitExceeded {
+            what: "decoded output",
+        })?;
     let _ = out_bound;
 
     Ok(Ihdr {
@@ -506,23 +546,25 @@ fn scale_subbyte_gray(val: u8, bit_depth: u8) -> u8 {
     }
 }
 
-fn next_chunk<'a>(chunks: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8]), Error> {
+fn next_chunk<'a>(chunks: &mut &'a [u8]) -> Result<(&'a [u8; 4], &'a [u8]), Error> {
     let Some((len, rest)) = chunks.split_first_chunk::<4>() else {
-        return Err(Error::Png("truncated PNG stream (missing IEND)".into()));
+        return Err(Error::Truncated {
+            what: "stream (missing IEND)",
+        });
     };
     let raw_len = u32::from_be_bytes(*len);
     if raw_len > crate::MAX_PNG_CHUNK_LEN as u32 {
-        return Err(Error::Png(
-            "PNG chunk length exceeds 31-bit limit (2^31 - 1)".into(),
-        ));
+        return Err(Error::InvalidChunk {
+            reason: "chunk length exceeds 31-bit limit (2^31 - 1)",
+        });
     }
     let len = raw_len as usize;
-    let truncated = || Error::Png("truncated PNG chunk".into());
-    let (kind, rest) = rest.split_at_checked(4).ok_or_else(truncated)?;
+    let truncated = || Error::Truncated { what: "chunk" };
+    let (kind, rest) = rest.split_first_chunk::<4>().ok_or_else(truncated)?;
     if !kind.iter().all(u8::is_ascii_alphabetic) {
-        return Err(Error::Png(
-            "invalid PNG chunk type (must be 4 ASCII letters)".into(),
-        ));
+        return Err(Error::InvalidChunk {
+            reason: "chunk type must be 4 ASCII letters",
+        });
     }
     let (payload, rest) = rest.split_at_checked(len).ok_or_else(truncated)?;
     let (crc, rest) = rest.split_first_chunk::<4>().ok_or_else(truncated)?;
@@ -530,10 +572,7 @@ fn next_chunk<'a>(chunks: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8]), Error> 
     hasher.update(kind);
     hasher.update(payload);
     if hasher.finalize() != u32::from_be_bytes(*crc) {
-        return Err(Error::Png(format!(
-            "PNG CRC mismatch in chunk {}",
-            String::from_utf8_lossy(kind)
-        )));
+        return Err(Error::CrcMismatch { chunk: *kind });
     }
     *chunks = rest;
     Ok((kind, payload))
@@ -541,14 +580,13 @@ fn next_chunk<'a>(chunks: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8]), Error> 
 
 /// Decode a PNG payload into a compact 8-bit [`DecodedImage`].
 ///
-/// Output has `1` (Gray), `3` (RGB or opaque Indexed), or `4` (RGBA) channels.
+/// Output is [`ColorType::Gray`], [`ColorType::Rgb`] (RGB or opaque Indexed), or
+/// [`ColorType::Rgba`].
 /// GrayAlpha and any image with effective `tRNS` transparency become RGBA;
 /// 16-bit samples keep their high byte; sub-8-bit gray is scaled to 8 bits.
 pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
     let ihdr = read_ihdr(src)?;
-    let mut chunks = src
-        .get(33..)
-        .ok_or_else(|| Error::Png("truncated IHDR CRC".into()))?;
+    let mut chunks = src.get(33..).ok_or(Error::Truncated { what: "IHDR CRC" })?;
 
     enum IdatState<'a> {
         Before,
@@ -562,13 +600,13 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
     let compressed_idat = loop {
         let (kind, payload) = next_chunk(&mut chunks)?;
         match kind {
-            b"IHDR" => return Err(Error::Png("duplicate IHDR chunk".into())),
+            b"IHDR" => return Err(chunk_err("duplicate IHDR chunk")),
             b"PLTE" => {
                 if !matches!(state, IdatState::Before) {
-                    return Err(Error::Png("misplaced PLTE chunk".into()));
+                    return Err(chunk_err("misplaced PLTE chunk"));
                 }
                 if payload.is_empty() || !payload.len().is_multiple_of(3) || payload.len() > 768 {
-                    return Err(Error::Png("invalid PLTE chunk length".into()));
+                    return Err(chunk_err("invalid PLTE chunk length"));
                 }
                 let entries = payload
                     .chunks_exact(3)
@@ -578,27 +616,31 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
             }
             b"tRNS" => {
                 if !matches!(state, IdatState::Before) {
-                    return Err(Error::Png("misplaced tRNS chunk".into()));
+                    return Err(chunk_err("misplaced tRNS chunk"));
                 }
                 if payload.len() > 256 {
-                    return Err(Error::Png("invalid tRNS chunk length".into()));
+                    return Err(chunk_err("invalid tRNS chunk length"));
                 }
                 trns = Some(payload.to_vec());
             }
             b"IDAT" => match &mut state {
                 IdatState::Closed(_) => {
-                    return Err(Error::Png("non-consecutive IDAT chunks".into()));
+                    return Err(chunk_err("non-consecutive IDAT chunks"));
                 }
                 IdatState::Before => {
                     if payload.len() > MAX_DECODED_BYTES {
-                        return Err(Error::Png("compressed IDAT exceeds tile limit".into()));
+                        return Err(Error::LimitExceeded {
+                            what: "compressed IDAT",
+                        });
                     }
                     state = IdatState::Reading(Cow::Borrowed(payload));
                 }
                 IdatState::Reading(data) => {
                     let total = data.len().saturating_add(payload.len());
                     if total > MAX_DECODED_BYTES {
-                        return Err(Error::Png("compressed IDAT exceeds tile limit".into()));
+                        return Err(Error::LimitExceeded {
+                            what: "compressed IDAT",
+                        });
                     }
                     match data {
                         Cow::Borrowed(first) => {
@@ -613,18 +655,15 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
             },
             b"IEND" => {
                 if !payload.is_empty() {
-                    return Err(Error::Png("non-empty IEND chunk".into()));
+                    return Err(chunk_err("non-empty IEND chunk"));
                 }
                 match state {
                     IdatState::Reading(data) | IdatState::Closed(data) => break data,
-                    IdatState::Before => return Err(Error::Png("PNG missing IDAT chunk".into())),
+                    IdatState::Before => return Err(chunk_err("missing IDAT chunk")),
                 }
             }
             _ if kind[0] & 0x20 == 0 => {
-                return Err(Error::Png(format!(
-                    "unsupported critical PNG chunk {}",
-                    String::from_utf8_lossy(kind)
-                )));
+                return Err(Error::UnsupportedCriticalChunk { chunk: *kind });
             }
             _ => {
                 if let IdatState::Reading(data) = state {
@@ -634,7 +673,7 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
         }
     };
     if ihdr.color_type == 3 && palette.is_none() {
-        return Err(Error::Png("indexed PNG missing PLTE chunk".into()));
+        return Err(chunk_err("indexed PNG missing PLTE chunk"));
     }
     let bpp_bits = ihdr.bits_per_pixel();
     let expected_filtered = if ihdr.interlace == 0 {
@@ -655,14 +694,15 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
         sum
     }
     .filter(|&b| b > 0 && b <= MAX_DECODED_BYTES)
-    .ok_or_else(|| Error::Png("PNG filtered buffer size exceeds decoded tile limit".into()))?;
+    .ok_or(Error::LimitExceeded {
+        what: "filtered scanline buffer",
+    })?;
 
     let mut filtered = inflate_zlib(&compressed_idat, expected_filtered)?;
     if filtered.len() != expected_filtered {
-        return Err(Error::Png(format!(
-            "PNG IDAT length mismatch: expected {expected_filtered} bytes, got {}",
-            filtered.len()
-        )));
+        return Err(Error::CorruptStream {
+            reason: "inflated IDAT length does not match header",
+        });
     }
 
     let has_trns = trns.as_ref().is_some_and(|t| match ihdr.color_type {
@@ -671,14 +711,14 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
         2 => t.len() >= 6,
         _ => false,
     });
-    let out_channels: u8 = match ihdr.color_type {
-        0 if !has_trns => 1,
-        2 | 3 if !has_trns => 3,
-        _ => 4,
+    let out_color = match ihdr.color_type {
+        0 if !has_trns => ColorType::Gray,
+        2 | 3 if !has_trns => ColorType::Rgb,
+        _ => ColorType::Rgba,
     };
     let w = ihdr.width as usize;
     let h = ihdr.height as usize;
-    let ch = out_channels as usize;
+    let ch = out_color.channels() as usize;
     let mut pixels = vec![0u8; w * h * ch];
     let filter_bpp = ihdr.filter_bpp();
 
@@ -776,9 +816,9 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
             (3, bd) => {
                 let idx = read_packed_sample(row, src_x, bd) as usize;
                 let pal = palette.as_deref().unwrap_or(&[]);
-                let [r, g, b] = *pal
-                    .get(idx)
-                    .ok_or_else(|| Error::Png(format!("PNG palette index {idx} out of range")))?;
+                let [r, g, b] = *pal.get(idx).ok_or(Error::CorruptStream {
+                    reason: "palette index out of range",
+                })?;
                 if ch == 3 {
                     pixels[out_off..out_off + 3].copy_from_slice(&[r, g, b]);
                 } else {
@@ -886,7 +926,7 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
     Ok(DecodedImage {
         width: ihdr.width,
         height: ihdr.height,
-        channels: out_channels,
+        color_type: out_color,
         pixels,
     })
 }
@@ -894,16 +934,16 @@ pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
 /// Convenience wrapper decoding any PNG into RGBA8 `(width, height, rgba_bytes)`.
 pub fn decode_png_rgba(src: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
     let img = decode_png_image(src)?;
-    let rgba = match img.channels {
-        4 => img.pixels,
-        3 => {
+    let rgba = match img.color_type {
+        ColorType::Rgba => img.pixels,
+        ColorType::Rgb => {
             let mut out = Vec::with_capacity((img.width as usize) * (img.height as usize) * 4);
             for c in img.pixels.as_chunks::<3>().0 {
                 out.extend_from_slice(&[c[0], c[1], c[2], 255]);
             }
             out
         }
-        1 => {
+        ColorType::Gray => {
             let mut out = Vec::with_capacity((img.width as usize) * (img.height as usize) * 4);
             for &g in &img.pixels {
                 out.extend_from_slice(&[g, g, g, 255]);

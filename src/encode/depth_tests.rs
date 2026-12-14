@@ -1,5 +1,13 @@
 use super::*;
 
+fn prefiltered(w: u32, h: u32, color: ColorType, depth: BitDepth, rows: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    Encoder::new()
+        .encode_prefiltered_into(rows, w, h, color, depth, &mut out)
+        .unwrap();
+    out
+}
+
 /// The IHDR of a PNG: width, height, bit depth, colour type.
 fn header(png: &[u8]) -> (u32, u32, u8, u8) {
     assert_eq!(&png[..8], &PNG_SIG);
@@ -16,8 +24,7 @@ fn header(png: &[u8]) -> (u32, u32, u8, u8) {
 fn eight_bits_is_what_it_was() {
     // Two rows of three grey pixels, unfiltered.
     let rows = [0u8, 1, 2, 3, 0, 4, 5, 6];
-    let plain = encode_filtered_png(3, 2, 0, &rows);
-    assert_eq!(plain, encode_filtered_png_depth(3, 2, 0, 8, &rows));
+    let plain = prefiltered(3, 2, ColorType::Gray, BitDepth::Eight, &rows);
     assert_eq!(header(&plain), (3, 2, 8, 0));
 }
 
@@ -25,7 +32,7 @@ fn eight_bits_is_what_it_was() {
 fn sixteen_bits_says_so_and_holds_its_rows() {
     // One row of two grey-and-alpha pixels of 16 bits: 0x0102 opaque, 0xfffe clear.
     let rows = [0u8, 0x01, 0x02, 0xff, 0xff, 0xff, 0xfe, 0x00, 0x00];
-    let png = encode_filtered_png_depth(2, 1, 4, 16, &rows);
+    let png = prefiltered(2, 1, ColorType::GrayAlpha, BitDepth::Sixteen, &rows);
     assert_eq!(header(&png), (2, 1, 16, 4));
     // IDAT follows IHDR: length, tag, a zlib stream that inflates to the rows.
     let at = 8 + 25;
@@ -75,7 +82,7 @@ fn direct_png_encoding_is_byte_identical_to_two_buffer_reference() {
     let zlib = reference_zlib(&filtered);
 
     // 1. Gray8 filtered PNG
-    let got_gray = encode_filtered_png(16, 16, 0, &filtered);
+    let got_gray = prefiltered(16, 16, ColorType::Gray, BitDepth::Eight, &filtered);
     let mut exp_gray = Vec::new();
     exp_gray.extend_from_slice(&PNG_SIG);
     let mut ihdr = [0u8; 13];
@@ -86,10 +93,13 @@ fn direct_png_encoding_is_byte_identical_to_two_buffer_reference() {
     write_chunk(&mut exp_gray, *b"IHDR", &ihdr);
     write_chunk(&mut exp_gray, *b"IDAT", &zlib);
     exp_gray.extend_from_slice(&PNG_IEND);
-    assert_eq!(got_gray.as_ref(), exp_gray.as_slice());
+    assert_eq!(got_gray.as_slice(), exp_gray.as_slice());
 
     // 2. Indexed PNG with tRNS
-    let got_idx = encode_indexed_png(16, 16, &plte, Some(&[0u8]), &filtered);
+    let mut got_idx = Vec::new();
+    Encoder::new()
+        .encode_indexed_prefiltered_into(&filtered, 16, 16, &plte, Some(&[0u8]), &mut got_idx)
+        .unwrap();
     let mut exp_idx = Vec::new();
     exp_idx.extend_from_slice(&PNG_SIG);
     ihdr[9] = 3;
@@ -98,7 +108,7 @@ fn direct_png_encoding_is_byte_identical_to_two_buffer_reference() {
     write_chunk(&mut exp_idx, *b"tRNS", &[0u8]);
     write_chunk(&mut exp_idx, *b"IDAT", &zlib);
     exp_idx.extend_from_slice(&PNG_IEND);
-    assert_eq!(got_idx.as_ref(), exp_idx.as_slice());
+    assert_eq!(got_idx.as_slice(), exp_idx.as_slice());
 }
 
 #[test]

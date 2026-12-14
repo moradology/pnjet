@@ -12,7 +12,15 @@
 //! cargo test --locked --no-default-features --test chunk_framing_oracle
 //! ```
 
-use pnjet::{decode_png_image, decode_png_rgba, encode_filtered_png};
+use pnjet::{BitDepth, ColorType, Encoder, decode_png_image, decode_png_rgba};
+
+fn encode_filtered_png(width: u32, height: u32, color: ColorType, filtered: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    Encoder::new()
+        .encode_prefiltered_into(filtered, width, height, color, BitDepth::Eight, &mut out)
+        .unwrap();
+    out
+}
 
 const SEED: u64 = 202612130232;
 
@@ -67,7 +75,12 @@ fn with_iend_payload(base_png: &[u8], payload: &[u8]) -> Vec<u8> {
 
 #[test]
 fn seeded_valid_ancillary_chunks_are_accepted() {
-    let base = encode_filtered_png(2, 2, 2, &[0, 1, 2, 3, 4, 5, 6, 0, 7, 8, 9, 10, 11, 12]);
+    let base = encode_filtered_png(
+        2,
+        2,
+        ColorType::Rgb,
+        &[0, 1, 2, 3, 4, 5, 6, 0, 7, 8, 9, 10, 11, 12],
+    );
     let expected = decode_png_image(&base).unwrap();
     let mut rng = SplitMix64(SEED);
     let mut checked = 0usize;
@@ -104,7 +117,12 @@ fn seeded_valid_ancillary_chunks_are_accepted() {
 
 #[test]
 fn seeded_non_alphabetic_chunk_types_are_rejected() {
-    let base = encode_filtered_png(2, 2, 2, &[0, 1, 2, 3, 4, 5, 6, 0, 7, 8, 9, 10, 11, 12]);
+    let base = encode_filtered_png(
+        2,
+        2,
+        ColorType::Rgb,
+        &[0, 1, 2, 3, 4, 5, 6, 0, 7, 8, 9, 10, 11, 12],
+    );
     let mut rng = SplitMix64(SEED ^ 0x1234_5678_9ABC_DEF0);
     let mut failures = Vec::new();
     let mut total = 0usize;
@@ -166,7 +184,12 @@ fn seeded_non_alphabetic_chunk_types_are_rejected() {
 
 #[test]
 fn nonempty_iend_chunks_are_rejected() {
-    let base = encode_filtered_png(2, 2, 2, &[0, 1, 2, 3, 4, 5, 6, 0, 7, 8, 9, 10, 11, 12]);
+    let base = encode_filtered_png(
+        2,
+        2,
+        ColorType::Rgb,
+        &[0, 1, 2, 3, 4, 5, 6, 0, 7, 8, 9, 10, 11, 12],
+    );
     let mut rng = SplitMix64(SEED ^ 0xFEDC_BA98_7654_3210);
     let mut failures = Vec::new();
     let mut total = 0usize;
@@ -192,7 +215,12 @@ fn nonempty_iend_chunks_are_rejected() {
 fn seeded_idat_trailing_bytes_after_zlib_stream_are_rejected() {
     // ISO/IEC 15948 §10.1 / §11.2.4: concatenated IDAT chunks must form a single zlib stream
     // with no trailing bytes after the 4-byte Adler-32 trailer.
-    let base = encode_filtered_png(2, 2, 2, &[0, 1, 2, 3, 4, 5, 6, 0, 7, 8, 9, 10, 11, 12]);
+    let base = encode_filtered_png(
+        2,
+        2,
+        ColorType::Rgb,
+        &[0, 1, 2, 3, 4, 5, 6, 0, 7, 8, 9, 10, 11, 12],
+    );
     assert!(decode_png_image(&base).is_ok());
     let idat_start = 33;
     let idat_len =
@@ -258,7 +286,7 @@ fn seeded_idat_trailing_bytes_after_zlib_stream_are_rejected() {
 #[test]
 fn seeded_chunk_lengths_above_31bit_limit_are_rejected() {
     // ISO/IEC 15948 §5.3: chunk data length must not exceed 2^31 - 1 (0x7FFF_FFFF).
-    let base = encode_filtered_png(1, 1, 0, &[0, 42]);
+    let base = encode_filtered_png(1, 1, ColorType::Gray, &[0, 42]);
     let mut rng = SplitMix64(SEED ^ 0x8000_0000_0000_0001);
     let mut failures = Vec::new();
     let mut total = 0usize;
@@ -323,15 +351,12 @@ fn seeded_chunk_lengths_above_31bit_limit_are_rejected() {
     );
 }
 
-/// Regression oracle for #18: `empty_transparent_png(0)` must not silently emit an invalid
-/// `0x0` PNG (violating ISO/IEC 15948 §11.2.2 and rejected by `decode_png_image`).
+/// Regression oracle for #18: `empty_transparent_png(0)` must not emit an invalid `0x0` PNG
+/// (violating ISO/IEC 15948 §11.2.2 and rejected by `decode_png_image`).
 #[test]
 fn empty_transparent_png_zero_must_not_emit_invalid_png_18() {
-    let result = std::panic::catch_unwind(|| pnjet::empty_transparent_png(0));
-    if let Ok(png) = result {
-        assert!(
-            decode_png_image(&png).is_ok(),
-            "empty_transparent_png(0) must either reject size 0 or emit a valid PNG; got invalid 0x0 PNG"
-        );
-    }
+    assert!(matches!(
+        pnjet::empty_transparent_png(0),
+        Err(pnjet::Error::InvalidDimensions { .. })
+    ));
 }
