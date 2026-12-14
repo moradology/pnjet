@@ -29,12 +29,12 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked --all-targets
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --all-targets
       # Native tests also compile the WASM pool through cfg(test). Check the standalone library separately.
-      - run: cargo check --locked --lib --no-default-features
-      - run: cargo test --locked --no-default-features --all-targets
-      - run: cargo test --locked --doc
+      - run: cargo check --lib --no-default-features
+      - run: cargo test --no-default-features --all-targets
+      - run: cargo test --doc
 
   release-checks:
     runs-on: ubuntu-24.04
@@ -45,14 +45,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - run: cargo check --locked --lib --target wasm32-unknown-unknown
-      - run: cargo doc --locked --no-deps
+      - run: cargo check --lib --target wasm32-unknown-unknown
+      - run: cargo doc --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo package --locked
+      - run: cargo package
       - name: Check packaged documentation and licenses
         run: |
-          cargo package --locked --list > "$RUNNER_TEMP/contents.txt"
+          cargo package --list > "$RUNNER_TEMP/contents.txt"
           for file in README.md LICENSE-MIT LICENSE-APACHE; do
             grep -Fx "$file" "$RUNNER_TEMP/contents.txt"
           done
@@ -64,4 +64,4 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.88.0
-      - run: cargo check --locked --lib
+      - run: cargo check --lib

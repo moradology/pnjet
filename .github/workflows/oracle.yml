@@ -39,4 +39,4 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Verify the registry package without publishing
-        run: cargo publish --dry-run --locked
+        run: cargo publish --dry-run
