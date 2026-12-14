@@ -1,11 +1,8 @@
 # `pnjet`
 
-`pnjet` is a PNG encoder and decoder for tile-serving workloads. The decoder
-handles every standard color type and bit depth (1/2/4/8/16-bit Gray, RGB,
-Indexed, GrayAlpha, RGBA; non-interlaced and Adam7), checks chunk CRCs and
-framing, caps decoded size at 256 MiB (`MAX_DECODED_BYTES`), and returns 8-bit
-pixels. The encoder is a reusable `Encoder` that Sub-filters rows with SIMD
-and keeps its scratch and compressor state between images.
+`pnjet` is a PNG encoder and decoder for tile-serving workloads.
+
+## Example
 
 ```rust
 use pnjet::{BitDepth, ColorType, Encoder, decode_png_image, decode_png_rgba};
@@ -30,11 +27,17 @@ encoder.encode_into(&[0, 128, 255], 3, 1, ColorType::Gray, BitDepth::Eight, &mut
 
 ## Behavior
 
+- **Decoder scope.** Every standard color type and bit depth (1/2/4/8/16-bit
+  Gray, RGB, Indexed, GrayAlpha, RGBA; non-interlaced and Adam7). Chunk CRCs and
+  framing are checked, and decoded size is capped at 256 MiB
+  (`MAX_DECODED_BYTES`).
+- **Encoder.** A reusable `Encoder` Sub-filters rows with SIMD and keeps its
+  scratch and compressor state between images.
 - **Decoded output** (`DecodedImage`) is always 8-bit with a `color_type()` of
   `Gray`, `Rgb` (RGB, or Indexed without transparency) or `Rgba`. It is never
   `GrayAlpha`: GrayAlpha expands to RGBA, as does any Gray, RGB or Indexed
   image with effective `tRNS` transparency. 16-bit samples keep their high
-  byte; 1/2/4-bit gray is scaled to the full 0–255 range. `decode_png_rgba`
+  byte (16-bit input decodes to 8-bit, so precision is lost); 1/2/4-bit gray is scaled to the full 0–255 range. `decode_png_rgba`
   always returns RGBA.
 - **Encoding** (`Encoder`) supports Gray, RGB, GrayAlpha and RGBA at 8 or 16
   bits (`encode`, `encode_into`) and 8-bit Indexed with `PLTE`/`tRNS`
@@ -60,8 +63,10 @@ encoder.encode_into(&[0, 128, 255], 3, 1, ColorType::Gray, BitDepth::Eight, &mut
 | `aarch64` with NEON | any | as above | NEON Sub filter; NEON Paeth unfilter (3/4-byte pixels) on little-endian only |
 | `wasm32` | `c-codecs` has no effect | stored (uncompressed) deflate blocks | `simd128` Sub filter when enabled at compile time |
 
-Decoding always inflates with `flate2`/`zlib-rs`. On `wasm32`, encoded PNGs are
-valid but uncompressed; this trades size for speed for in-memory browser use.
+Decoding always inflates with `flate2`/`zlib-rs`, on every target and feature
+set; `c-codecs` affects encoding only. On `wasm32`, encoding writes
+uncompressed stored deflate blocks, so PNGs are valid but large; this trades
+size for speed for in-memory browser use.
 Other targets use portable scalar code.
 
 ## Safety
@@ -82,11 +87,6 @@ types, using PyPNG for Adam7 inputs. It runs both compression backends:
 ```sh
 uv run --no-project --python 3.12 oracle/check.py
 ```
-
-Before tagging a release, run the [oracle workflow](https://github.com/moradology/pnjet/actions/workflows/oracle.yml)
-manually on the candidate commit. Its **Verify release candidate** job requires
-the differential check to pass on that commit and runs
-`cargo publish --dry-run`; it does not publish.
 
 ## License
 
