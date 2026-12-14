@@ -539,7 +539,11 @@ fn next_chunk<'a>(chunks: &mut &'a [u8]) -> Result<(&'a [u8], &'a [u8]), Error> 
     Ok((kind, payload))
 }
 
-/// Decode a PNG payload into a compact [`DecodedImage`] (`1` Gray, `3` RGB, or `4` RGBA channels).
+/// Decode a PNG payload into a compact 8-bit [`DecodedImage`].
+///
+/// Output has `1` (Gray), `3` (RGB or opaque Indexed), or `4` (RGBA) channels.
+/// GrayAlpha and any image with effective `tRNS` transparency become RGBA;
+/// 16-bit samples keep their high byte; sub-8-bit gray is scaled to 8 bits.
 pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
     let ihdr = read_ihdr(src)?;
     let mut chunks = src

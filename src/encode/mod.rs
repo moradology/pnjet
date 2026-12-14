@@ -952,7 +952,10 @@ pub fn encode_indexed_png_from_scratch(
     }
 }
 
-/// Pre-encoded static transparent RGBA8 PNG for instant `<200ns` empty/nodata tile responses.
+/// Fully transparent `size`×`size` RGBA8 PNG, e.g. for empty/nodata tiles.
+///
+/// Sizes 256 and 512 are encoded once and cached; cloning the cached [`Bytes`]
+/// is cheap. Other sizes are encoded on every call.
 ///
 /// # Panics
 ///
