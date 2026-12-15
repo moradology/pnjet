@@ -1,6 +1,7 @@
 # `pnjet`
 
-`pnjet` is a PNG encoder and decoder for tile-serving workloads.
+`pnjet` is a PNG encoder and decoder for tile-serving workloads, originally
+part of [cogzilla](https://github.com/moradology/cogzilla).
 
 ## Example
 
@@ -55,6 +56,8 @@ encoder.encode_into(&[0, 128, 255], 3, 1, ColorType::Gray, BitDepth::Eight, &mut
 
 ## Backends and targets
 
+Requires Rust 1.88 or later.
+
 | Target | Build | Compression (encode) | SIMD |
 | --- | --- | --- | --- |
 | Native, default | `c-codecs` feature (default) | `libdeflater` (C), level 1 | — |
@@ -80,7 +83,8 @@ other code, including PNG parsing, inflate and framing, is safe Rust.
 
 ## Verification
 
-[`oracle/check.py`](oracle/check.py) compares exact samples against libpng
+[`oracle/check.py`](https://github.com/moradology/pnjet/blob/main/oracle/check.py)
+compares exact samples against libpng
 (via `imagecodecs`) across all filter types, odd widths, bit depths and color
 types. It checks Gray and RGB `tRNS` keys before 16-bit samples are narrowed,
 indexed Adam7 images with and without transparency, empty passes, and all
@@ -92,5 +96,4 @@ uv run --no-project --python 3.12 oracle/check.py
 
 ## License
 
-Requires Rust 1.88 or later. Licensed under either of MIT or Apache-2.0 at
-your option.
+Licensed under either of MIT or Apache-2.0 at your option.
