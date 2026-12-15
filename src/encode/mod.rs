@@ -272,9 +272,12 @@ fn write_zlib_stored(out: &mut Vec<u8>, data: &[u8]) {
 /// # Panics
 /// - Panics if `out.len() < src.len()`.
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn filter_sub_avx2<const BPP: usize, const SHIFT: i32>(src: &[u8], out: &mut [u8]) {
-    use std::arch::x86_64::*;
+#[cfg_attr(not(kani), target_feature(enable = "avx2"))]
+pub(crate) unsafe fn filter_sub_avx2<const BPP: usize, const SHIFT: i32>(
+    src: &[u8],
+    out: &mut [u8],
+) {
+    use crate::simd_intrinsics::*;
     assert!(
         out.len() >= src.len(),
         "filter_sub_avx2 output buffer too small: {} < {}",
@@ -289,6 +292,10 @@ unsafe fn filter_sub_avx2<const BPP: usize, const SHIFT: i32>(src: &[u8], out: &
     unsafe {
         let mut prev = _mm_setzero_si128();
         while i + 16 <= len {
+            // Kani checks raw pointers against the backing array. Also check the
+            // logical slice bounds when the harness passes a shorter prefix.
+            #[cfg(kani)]
+            assert!(i + 16 <= src.len() && i + 16 <= out.len());
             let cur = _mm_loadu_si128(src.as_ptr().add(i) as *const __m128i);
             let left = _mm_alignr_epi8::<SHIFT>(cur, prev);
             let diff = _mm_sub_epi8(cur, left);
@@ -490,7 +497,7 @@ fn build_ihdr(width: u32, height: u32, bit_depth: u8, color_type: u8) -> [u8; 13
     ihdr
 }
 /// Apply PNG Sub filter (type = 1) with any byte-per-pixel count (used for 16-bit samples).
-fn filter_sub_scalar_row(src: &[u8], dst_filtered: &mut [u8], bpp: usize) {
+pub(crate) fn filter_sub_scalar_row(src: &[u8], dst_filtered: &mut [u8], bpp: usize) {
     dst_filtered[0] = 1;
     let out = &mut dst_filtered[1..1 + src.len()];
     let head = bpp.min(src.len());

@@ -5,6 +5,10 @@ use std::io::Read;
 
 mod decode;
 mod encode;
+#[cfg(all(kani, target_arch = "x86_64"))]
+mod kani_proofs;
+#[cfg(target_arch = "x86_64")]
+mod simd_intrinsics;
 
 pub use decode::{Decoder, decode, decode_png_image, decode_png_rgba, decode_rgba, dimensions};
 pub use encode::{Encoder, empty_transparent_png};

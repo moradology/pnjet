@@ -30,7 +30,7 @@ libdeflater = { version = "1.26", optional = true }
 missing_docs = "warn"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(docsrs)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(docsrs)", "cfg(kani)"] }
 unsafe_op_in_unsafe_fn = "deny"
 
 [lints.clippy]

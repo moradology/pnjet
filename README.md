@@ -74,14 +74,18 @@ Other targets use portable scalar code.
 
 ## Safety
 
-`unsafe` is used only for SIMD intrinsics. Library code (excluding tests) has
-14 `unsafe` sites: 3 `unsafe fn` (the AVX2 Sub filter and the SSE2/NEON Paeth
-step helpers) and 11 `unsafe` blocks around SSE2, AVX2, NEON and `simd128`
-loads, stores and arithmetic. All but the `simd128` block carry a `SAFETY`
-comment. Unit tests add 4 more `unsafe` calls that compare the AVX2 path with the scalar one. All
-other code, including PNG parsing, inflate and framing, is safe Rust.
+Production code uses `unsafe` at 12 SIMD sites. The AVX2 Sub filter
+`filter_sub_avx2` is the only `unsafe fn`. All 11 `unsafe` blocks across
+SSE2, AVX2, NEON and WebAssembly `simd128` have `SAFETY` comments.
+Unit tests add four unsafe calls comparing AVX2 with scalar code.
+PNG parsing, inflation and framing use safe Rust.
 
 ## Verification
+
+Unit tests exhaustively check `paeth_predictor` over all 256³ byte triples and
+`unfilter_scanline` (Average) over all 256² `(a, b)` pairs against RFC 2083, and
+compare the SIMD Sub/Avg/Paeth kernels against scalar references across byte
+widths and row lengths.
 
 [`oracle/check.py`](https://github.com/moradology/pnjet/blob/main/oracle/check.py)
 compares exact samples against libpng
@@ -93,6 +97,26 @@ five filters in each Adam7 pass. It runs both compression backends:
 ```sh
 uv run --no-project --python 3.12 oracle/check.py
 ```
+
+### Kani proves
+
+On x86_64, five [Kani harnesses](src/kani_proofs.rs) check the Rust row
+kernels against scalar results for every byte value within these bounds:
+
+- **SSE2 Paeth** reconstructs one- and two-pixel RGB and RGBA rows byte for
+  byte. The second pixel covers arbitrary left, above and upper-left values,
+  including ties.
+- **SSE2 Average and Sub** reconstruct both pixels of an eight-byte RGBA row
+  exactly, including wrapping addition.
+- **AVX2 Sub** stays within the input and output slices, matches the scalar
+  filter and leaves the output suffix untouched for 1–4 bytes per pixel.
+  Row lengths are 0–4, 16–20 and 32–36 bytes, covering up to two full
+  vector blocks and up to four tail bytes.
+
+Run `cargo kani --output-format terse -j 2` with Kani 0.68.0. Under
+`cfg(kani)`, [Rust models](src/simd_intrinsics.rs) supply the lane operations
+and unaligned 16-byte accesses. The proofs assume these models match the
+hardware intrinsics and cover only the row sizes above.
 
 ## License
 
