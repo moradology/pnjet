@@ -11,6 +11,10 @@ description = "Fast, bounded PNG encoder and decoder with SIMD row filtering and
 keywords = ["png", "image", "codec", "compression", "simd"]
 categories = ["compression", "multimedia::images"]
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 default = ["c-codecs"]
 c-codecs = ["dep:libdeflater"]
@@ -23,7 +27,10 @@ flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] 
 libdeflater = { version = "1.26", optional = true }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(docsrs)", "cfg(kani)"] }
 unsafe_op_in_unsafe_fn = "deny"
 
 [lints.clippy]
