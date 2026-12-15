@@ -96,6 +96,26 @@ types, using PyPNG for Adam7 inputs. It runs both compression backends:
 uv run --no-project --python 3.12 oracle/check.py
 ```
 
+### Kani proves
+
+On x86_64, five [Kani harnesses](src/kani_proofs.rs) check the Rust row
+kernels against scalar results for every byte value within these bounds:
+
+- **SSE2 Paeth** reconstructs one- and two-pixel RGB and RGBA rows byte for
+  byte. The second pixel covers arbitrary left, above and upper-left values,
+  including ties.
+- **SSE2 Average and Sub** reconstruct both pixels of an eight-byte RGBA row
+  exactly, including wrapping addition.
+- **AVX2 Sub** stays within the input and output slices, matches the scalar
+  filter and leaves the output suffix untouched for 1–4 bytes per pixel.
+  Row lengths are 0–4, 16–20 and 32–36 bytes, covering up to two full
+  vector blocks and up to four tail bytes.
+
+Run `cargo kani --output-format terse -j 2` with Kani 0.68.0. Under
+`cfg(kani)`, [Rust models](src/simd_intrinsics.rs) supply the lane operations
+and unaligned 16-byte accesses. The proofs assume these models match the
+hardware intrinsics and cover only the row sizes above.
+
 ## License
 
 Requires Rust 1.88 or later. Licensed under either of MIT or Apache-2.0 at

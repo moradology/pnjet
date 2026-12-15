@@ -5,6 +5,8 @@
 //! (both non-interlaced and Adam7 interlaced), enforcing `MAX_DECODED_BYTES` before
 //! allocating scanline or pixel buffers.
 
+#[cfg(target_arch = "x86_64")]
+use crate::simd_intrinsics::__m128i;
 use std::borrow::Cow;
 
 use crate::{ColorType, DecodedImage, Error, MAX_DECODED_BYTES, inflate_zlib_into};
@@ -51,7 +53,7 @@ impl Ihdr {
 }
 
 #[inline(always)]
-fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
+pub(crate) fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
     let a = a as i32;
     let b = b as i32;
     let c = c as i32;
@@ -71,12 +73,8 @@ fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
 
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-fn paeth_step_sse2(
-    a: std::arch::x86_64::__m128i,
-    b: std::arch::x86_64::__m128i,
-    c: std::arch::x86_64::__m128i,
-) -> std::arch::x86_64::__m128i {
-    use std::arch::x86_64::*;
+fn paeth_step_sse2(a: __m128i, b: __m128i, c: __m128i) -> __m128i {
+    use crate::simd_intrinsics::*;
     // SAFETY: SSE2 is guaranteed on x86_64.
     unsafe {
         // Baseline SSE2: abs(x) = max(x, -x) in 4x i16 lanes.
@@ -102,8 +100,8 @@ fn paeth_step_sse2(
 }
 
 #[cfg(target_arch = "x86_64")]
-fn unfilter_sub4_sse2(row: &mut [u8]) {
-    use std::arch::x86_64::*;
+pub(crate) fn unfilter_sub4_sse2(row: &mut [u8]) {
+    use crate::simd_intrinsics::*;
     // SAFETY: SSE2 is guaranteed on x86_64; each 4-byte chunk is in-bounds of `row`.
     unsafe {
         let mut a = _mm_setzero_si128();
@@ -117,8 +115,8 @@ fn unfilter_sub4_sse2(row: &mut [u8]) {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn unfilter_avg4_sse2(row: &mut [u8], prev: &[u8]) {
-    use std::arch::x86_64::*;
+pub(crate) fn unfilter_avg4_sse2(row: &mut [u8], prev: &[u8]) {
+    use crate::simd_intrinsics::*;
     // SAFETY: SSE2 is guaranteed on x86_64; `row` and `prev` are zipped in 4-byte chunks.
     unsafe {
         let zero = _mm_setzero_si128();
@@ -132,7 +130,7 @@ fn unfilter_avg4_sse2(row: &mut [u8], prev: &[u8]) {
                 _mm_cvtsi32_si128(i32::from_ne_bytes([rc[0], rc[1], rc[2], rc[3]])),
                 zero,
             );
-            let avg = _mm_srli_epi16(_mm_add_epi16(a, b), 1);
+            let avg = _mm_srli_epi16::<1>(_mm_add_epi16(a, b));
             let sum = _mm_add_epi8(cur, avg);
             a = _mm_and_si128(sum, _mm_set1_epi16(0x00FF));
             let packed = _mm_packus_epi16(a, zero);
@@ -175,8 +173,8 @@ fn store_px_u32<const BPP: usize>(dst: &mut [u8], val: u32) {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn unfilter_paeth_sse2<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
-    use std::arch::x86_64::*;
+pub(crate) fn unfilter_paeth_sse2<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
+    use crate::simd_intrinsics::*;
     // SAFETY: SSE2 is guaranteed on x86_64; `row` and `prev` are zipped in `BPP`-byte chunks.
     unsafe {
         let zero = _mm_setzero_si128();
@@ -250,7 +248,7 @@ fn unfilter_paeth_neon<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
 }
 
 #[inline(always)]
-fn unfilter_sub_n<const BPP: usize>(row: &mut [u8]) {
+pub(crate) fn unfilter_sub_n<const BPP: usize>(row: &mut [u8]) {
     let mut acc = [0u8; BPP];
     for c in row.chunks_exact_mut(BPP) {
         for k in 0..BPP {
@@ -272,7 +270,7 @@ fn unfilter_avg_first_n<const BPP: usize>(row: &mut [u8]) {
 }
 
 #[inline(always)]
-fn unfilter_avg_n<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
+pub(crate) fn unfilter_avg_n<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
     let mut acc = [0u16; BPP];
     for (rc, pc) in row.chunks_exact_mut(BPP).zip(prev.chunks_exact(BPP)) {
         for k in 0..BPP {

@@ -23,6 +23,7 @@ flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] 
 libdeflater = { version = "1.26", optional = true }
 
 [lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 unsafe_op_in_unsafe_fn = "deny"
 
 [lints.clippy]
