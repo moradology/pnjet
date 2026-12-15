@@ -51,6 +51,42 @@ def chunks(data):
         pos += 12 + size
 
 
+def keyed_cases():
+    for gray, depths in [(True, (1, 2, 4, 8, 16)), (False, (8, 16))]:
+        for bits in depths:
+            mask = (1 << bits) - 1
+            key = [0x1235] if gray else [0x1235, 0x5678, 0x9ABC]
+            key = [v & mask for v in key]
+            # Flip one low bit per channel. At 16 bits all these opaque
+            # neighbors have exactly the same output color as the key.
+            row = key.copy()
+            for i in range(len(key)):
+                neighbor = key.copy()
+                neighbor[i] ^= 1
+                row.extend(neighbor)
+            output = io.BytesIO()
+            pypng.Writer(
+                len(key) + 1,
+                1,
+                greyscale=gray,
+                bitdepth=bits,
+                transparent=key[0] if gray else tuple(key),
+            ).write(output, [row])
+            blob = output.getvalue()
+            image = ic.png_decode(blob)
+            opaque = 65535 if bits == 16 else 255
+            np.testing.assert_array_equal(image[0, :, -1], [0] + [opaque] * len(key))
+            yield blob, image
+
+
+def adam7_rows(w, h, pixel_bits):
+    for index, (x, y, dx, dy) in enumerate(pypng.adam7):
+        width = len(range(x, w, dx))
+        if width:
+            for _ in range(y, h, dy):
+                yield index, (width * pixel_bits + 7) // 8
+
+
 def cases():
     rng = np.random.default_rng(343)
     for width in (1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33):
@@ -60,6 +96,7 @@ def cases():
                 pixels = rng.integers(0, 1 << bits, shape, dtype=f"u{bits // 8}")
                 for mode in (F.NONE, F.SUB, F.UP, F.AVG, F.PAETH, F.ALL):
                     yield ic.png_encode(pixels, filter=mode), pixels
+    yield from keyed_cases()
     # Generate Adam7 streams with an independent writer. libpng verifies the
     # source pixels before the Rust decoder sees them. Encoders take plain rows.
     for gray, alpha, depth in [(True, False, 1), (False, True, 8), (False, False, 16)]:
@@ -75,6 +112,35 @@ def cases():
             image.reshape(rows.shape), rows * (255 if depth == 1 else 1)
         )
         yield blob, image
+    colors = [(11, 22, 33), (44, 55, 66), (77, 88, 99), (100, 150, 200)]
+    transparent = [(*colors[0], 0), (*colors[1], 127), *colors[2:]]
+    for w, h in [(1, 1), (1, 8), (8, 1), (2, 2), (3, 5), (7, 7)]:
+        indices = rng.integers(0, 4, (h, w), dtype="u1")
+        indices[0, 0] = 0
+        for palette in (colors, transparent):
+            output = io.BytesIO()
+            pypng.Writer(w, h, bitdepth=2, palette=palette, interlace=True).write(
+                output, indices.tolist()
+            )
+            blob = output.getvalue()
+            assert blob[25] == 3 and blob[28] == 1
+            image = ic.png_decode(blob)
+            assert image.shape == (h, w, len(palette[0]))
+            yield blob, image
+
+    # PyPNG writes filter 0. Any residual bytes are valid for RGBA8, so
+    # let libpng reconstruct the pixels for each other filter in every pass.
+    header = struct.pack(">IIBBBBB", 17, 9, 8, 6, 0, 0, 1)
+    for mode in range(1, 5):
+        scan = b"".join(bytes([mode]) + rng.bytes(n) for _, n in adam7_rows(17, 9, 32))
+        blob = (
+            b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(scan))
+            + chunk(b"IEND", b"")
+        )
+        yield blob, ic.png_decode(blob)
+
     for ct, bits in [(0, 1), (0, 2), (0, 4), (3, 1), (3, 2), (3, 4), (3, 8)]:
         png = packed(17, 3, bits, ct)
         yield png, ic.png_decode(png)
@@ -85,35 +151,51 @@ with tempfile.TemporaryDirectory() as tmp:
     expected = []
     manifest = []
     seen = set()
+    pass_filters = [set() for _ in pypng.adam7]
     for i, (png, pixels) in enumerate(cases()):
         base = root / str(i)
         height, width = pixels.shape[:2]
         bits, ct = png[24:26]
         base.with_suffix(".png").write_bytes(png)
-        base.with_suffix(".samples").write_bytes(pixels.tobytes())
         # pnjet expands LA to RGBA and returns the most significant byte of u16.
         raw = (pixels >> 8).astype("u1") if bits == 16 else pixels
-        if ct == 4:
+        if raw.ndim == 3 and raw.shape[-1] == 2:
             raw = raw[..., [0, 0, 0, 1]]
         base.with_suffix(".raw").write_bytes(raw.tobytes())
-        if png[28]:
-            manifest.append(f"{i} {width} {height} {ct} {bits} adam7")
-            continue
+        entry = f"{i} {width} {height} {ct} {bits}"
         data = bytearray()
+        keyed = False
         for key, body in chunks(png):
             if key == b"IDAT":
                 data.extend(body)
+            if key == b"tRNS" and ct in (0, 2):
+                keyed = True
             if key in (b"PLTE", b"tRNS"):
                 base.with_suffix("." + key.decode().lower()).write_bytes(body)
         scan = zlib.decompress(data)
-        seen.update(scan[:: len(scan) // height])
+        if png[28]:
+            channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]
+            pos = 0
+            for index, size in adam7_rows(width, height, bits * channels):
+                pass_filters[index].add(scan[pos])
+                pos += 1 + size
+            assert pos == len(scan), entry
+        else:
+            seen.update(scan[:: len(scan) // height])
+        # The encoder accepts neither interlacing nor Gray/RGB keys.
+        if png[28] or keyed:
+            manifest.append(entry + " decode-only")
+            continue
         base.with_suffix(".filtered").write_bytes(scan)
-        manifest.append(f"{i} {width} {height} {ct} {bits}")
+        manifest.append(entry)
         if ct != 3 or bits == 8:
             expected.append((base.with_suffix(".out"), pixels))
         if ct != 3 and bits == 8:
+            base.with_suffix(".samples").write_bytes(pixels.tobytes())
             expected.append((base.with_suffix(".sub"), pixels))
-    assert seen == set(range(5)) and len(manifest) == 538
+    assert seen == set(range(5)), seen
+    assert all(filters == set(range(5)) for filters in pass_filters), pass_filters
+    assert len(manifest) == 561, len(manifest)
     (root / "cases").write_text("\n".join(manifest))
     for flags in ([], ["--no-default-features"]):
         subprocess.run(
