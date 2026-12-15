@@ -1,4 +1,3 @@
-#![allow(clippy::chunks_exact_to_as_chunks)]
 //! Bounded PNG decoder using flate2 with zlib-rs for inflation and crc32fast for chunk CRCs.
 //!
 //! Supports 1/2/4/8/16-bit Grayscale, RGB, Indexed (`PLTE` + `tRNS`), GrayAlpha, and RGBA
@@ -6,6 +5,7 @@
 //! allocating scanline or pixel buffers.
 
 use std::borrow::Cow;
+use std::iter::zip;
 
 use crate::{ColorType, DecodedImage, Error, MAX_DECODED_BYTES, inflate_zlib_into};
 
@@ -107,9 +107,8 @@ fn unfilter_sub4_sse2(row: &mut [u8]) {
     // SAFETY: SSE2 is guaranteed on x86_64; each 4-byte chunk is in-bounds of `row`.
     unsafe {
         let mut a = _mm_setzero_si128();
-        for chunk in row.chunks_exact_mut(4) {
-            let cur =
-                _mm_cvtsi32_si128(i32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+        for chunk in row.as_chunks_mut::<4>().0 {
+            let cur = _mm_cvtsi32_si128(i32::from_ne_bytes(*chunk));
             a = _mm_add_epi8(a, cur);
             chunk.copy_from_slice(&_mm_cvtsi128_si32(a).to_ne_bytes());
         }
@@ -123,15 +122,9 @@ fn unfilter_avg4_sse2(row: &mut [u8], prev: &[u8]) {
     unsafe {
         let zero = _mm_setzero_si128();
         let mut a = zero;
-        for (rc, pc) in row.chunks_exact_mut(4).zip(prev.chunks_exact(4)) {
-            let b = _mm_unpacklo_epi8(
-                _mm_cvtsi32_si128(i32::from_ne_bytes([pc[0], pc[1], pc[2], pc[3]])),
-                zero,
-            );
-            let cur = _mm_unpacklo_epi8(
-                _mm_cvtsi32_si128(i32::from_ne_bytes([rc[0], rc[1], rc[2], rc[3]])),
-                zero,
-            );
+        for (rc, pc) in zip(row.as_chunks_mut::<4>().0, prev.as_chunks::<4>().0) {
+            let b = _mm_unpacklo_epi8(_mm_cvtsi32_si128(i32::from_ne_bytes(*pc)), zero);
+            let cur = _mm_unpacklo_epi8(_mm_cvtsi32_si128(i32::from_ne_bytes(*rc)), zero);
             let avg = _mm_srli_epi16(_mm_add_epi16(a, b), 1);
             let sum = _mm_add_epi8(cur, avg);
             a = _mm_and_si128(sum, _mm_set1_epi16(0x00FF));
@@ -183,7 +176,7 @@ fn unfilter_paeth_sse2<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
         let mask_ff = _mm_set1_epi16(0x00FF);
         let mut a = zero;
         let mut c = zero;
-        for (rc, pc) in row.chunks_exact_mut(BPP).zip(prev.chunks_exact(BPP)) {
+        for (rc, pc) in zip(row.as_chunks_mut::<BPP>().0, prev.as_chunks::<BPP>().0) {
             let b = _mm_unpacklo_epi8(_mm_cvtsi32_si128(load_px_u32::<BPP>(pc) as i32), zero);
             let cur = _mm_unpacklo_epi8(_mm_cvtsi32_si128(load_px_u32::<BPP>(rc) as i32), zero);
             let pred = paeth_step_sse2(a, b, c);
@@ -235,7 +228,7 @@ fn unfilter_paeth_neon<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
         let mut a = vdup_n_s16(0);
         let mut c = vdup_n_s16(0);
         let mask_ff = vdup_n_s16(0x00FF);
-        for (rc, pc) in row.chunks_exact_mut(BPP).zip(prev.chunks_exact(BPP)) {
+        for (rc, pc) in zip(row.as_chunks_mut::<BPP>().0, prev.as_chunks::<BPP>().0) {
             let b_u8 = vcreate_u8(load_px_u32::<BPP>(pc) as u64);
             let cur_u8 = vcreate_u8(load_px_u32::<BPP>(rc) as u64);
             let b = vreinterpret_s16_u16(vget_low_u16(vmovl_u8(b_u8)));
@@ -252,7 +245,7 @@ fn unfilter_paeth_neon<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
 #[inline(always)]
 fn unfilter_sub_n<const BPP: usize>(row: &mut [u8]) {
     let mut acc = [0u8; BPP];
-    for c in row.chunks_exact_mut(BPP) {
+    for c in row.as_chunks_mut::<BPP>().0 {
         for k in 0..BPP {
             acc[k] = acc[k].wrapping_add(c[k]);
             c[k] = acc[k];
@@ -263,7 +256,7 @@ fn unfilter_sub_n<const BPP: usize>(row: &mut [u8]) {
 #[inline(always)]
 fn unfilter_avg_first_n<const BPP: usize>(row: &mut [u8]) {
     let mut acc = [0u8; BPP];
-    for c in row.chunks_exact_mut(BPP) {
+    for c in row.as_chunks_mut::<BPP>().0 {
         for k in 0..BPP {
             acc[k] = c[k].wrapping_add(acc[k] >> 1);
             c[k] = acc[k];
@@ -274,7 +267,7 @@ fn unfilter_avg_first_n<const BPP: usize>(row: &mut [u8]) {
 #[inline(always)]
 fn unfilter_avg_n<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
     let mut acc = [0u16; BPP];
-    for (rc, pc) in row.chunks_exact_mut(BPP).zip(prev.chunks_exact(BPP)) {
+    for (rc, pc) in zip(row.as_chunks_mut::<BPP>().0, prev.as_chunks::<BPP>().0) {
         for k in 0..BPP {
             let v = rc[k].wrapping_add(((acc[k] + pc[k] as u16) >> 1) as u8);
             rc[k] = v;
@@ -287,7 +280,7 @@ fn unfilter_avg_n<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
 fn unfilter_paeth_scalar_n<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
     let mut a = [0u8; BPP];
     let mut c = [0u8; BPP];
-    for (rc, pc) in row.chunks_exact_mut(BPP).zip(prev.chunks_exact(BPP)) {
+    for (rc, pc) in zip(row.as_chunks_mut::<BPP>().0, prev.as_chunks::<BPP>().0) {
         for k in 0..BPP {
             let b = pc[k];
             let v = rc[k].wrapping_add(paeth_predictor(a[k], b, c[k]));
@@ -740,11 +733,7 @@ fn decode_core(
                         "PLTE chunk has more entries than bit depth allows",
                     ));
                 }
-                let entries = payload
-                    .chunks_exact(3)
-                    .map(|c| [c[0], c[1], c[2]])
-                    .collect();
-                palette = Some(entries);
+                palette = Some(payload.as_chunks::<3>().0.to_vec());
             }
             b"tRNS" => {
                 if trns.is_some() {
