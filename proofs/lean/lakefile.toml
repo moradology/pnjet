@@ -1,0 +1,5 @@
+name = "pnjet-proofs"
+defaultTargets = ["PnjetProofs"]
+
+[[lean_lib]]
+name = "PnjetProofs"

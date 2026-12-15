@@ -80,6 +80,13 @@ other code, including PNG parsing, inflate and framing, is safe Rust.
 
 ## Verification
 
+[Lean 4 proofs](proofs/lean) show that Paeth picks the same byte as the PNG
+specification, including ties, and that Average rounds down and wraps the
+result to one byte. For pixels of 1–4 bytes, the Sub encoder selects the
+correct byte from the pixel to the left, or zero at the start of the row,
+in every full 16-byte block. These proofs cover standalone mathematical
+models written by hand. They are not mechanically extracted from Rust.
+
 [`oracle/check.py`](oracle/check.py) compares exact samples against libpng
 (via `imagecodecs`) across all filter types, odd widths, bit depths and color
 types, using PyPNG for Adam7 inputs. It runs both compression backends:
