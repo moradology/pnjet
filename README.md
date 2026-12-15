@@ -82,14 +82,10 @@ PNG parsing, inflation and framing use safe Rust.
 
 ## Verification
 
-The [Lean 4 proofs](proofs/lean) cover handwritten models of individual
-filter operations. For byte inputs, Paeth's signed 16-bit arithmetic
-does not overflow and its predictor follows RFC 2083's tie order (left,
-above, upper left). Average rounds the widened sum down after division
-by two and reconstructs the byte modulo 256. For 1–4 bytes per pixel,
-the Sub model selects the left byte or zero at the row start in each
-full 16-byte block. The proofs do not establish equivalence to the Rust
-implementation, correctness of full row loops or scalar tails, or memory safety.
+Unit tests exhaustively check `paeth_predictor` over all 256³ byte triples and
+`unfilter_scanline` (Average) over all 256² `(a, b)` pairs against RFC 2083, and
+compare the SIMD Sub/Avg/Paeth kernels against scalar references across byte
+widths and row lengths.
 
 [`oracle/check.py`](https://github.com/moradology/pnjet/blob/main/oracle/check.py)
 compares exact samples against libpng

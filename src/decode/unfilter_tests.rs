@@ -75,3 +75,45 @@ fn simd_and_specialized_unfilter_match_reference() {
         }
     }
 }
+
+#[test]
+fn paeth_predictor_matches_rfc2083_exhaustively() {
+    for a in 0u8..=255 {
+        for b in 0u8..=255 {
+            for c in 0u8..=255 {
+                let p = a as i32 + b as i32 - c as i32;
+                let pa = (p - a as i32).abs();
+                let pb = (p - b as i32).abs();
+                let pc = (p - c as i32).abs();
+                let expected = if pa <= pb && pa <= pc {
+                    a
+                } else if pb <= pc {
+                    b
+                } else {
+                    c
+                };
+                assert_eq!(paeth_predictor(a, b, c), expected, "a={a} b={b} c={c}");
+            }
+        }
+    }
+}
+
+#[test]
+fn avg_unfilter_matches_rfc2083_exhaustively() {
+    // Exercise every (a, b) byte pair across 4-byte pixels (hitting SSE2 on x86_64 and scalar
+    // everywhere else) with cur values that force wrapping modulo 256.
+    let mut prev = [0u8; 8];
+    let mut row = [0u8; 8];
+    for a in 0u8..=255 {
+        for b in 0u8..=255 {
+            let cur = a.wrapping_add(b).wrapping_add(129);
+            prev[0..4].fill(0);
+            prev[4..8].fill(b);
+            row[0..4].fill(a);
+            row[4..8].fill(cur);
+            unfilter_scanline(3, &mut row, &prev, 4).unwrap();
+            let expected = cur.wrapping_add(((a as u16 + b as u16) / 2) as u8);
+            assert_eq!(row[4..8], [expected; 4], "a={a} b={b} cur={cur}");
+        }
+    }
+}

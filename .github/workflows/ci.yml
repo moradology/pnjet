@@ -51,19 +51,6 @@ jobs:
           cargo kani setup
       - run: cargo kani --output-format terse -j 2
 
-  lean4:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Install elan
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - name: Build proofs and audit axioms
-        run: cd proofs/lean && lake build && lake env lean check_axioms.lean
-
   release-checks:
     runs-on: ubuntu-24.04
     steps:
