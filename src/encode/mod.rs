@@ -8,7 +8,7 @@ use crate::{BitDepth, ColorType, Error};
 const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const PNG_IEND: [u8; 12] = [0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82];
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 #[inline]
 fn stored_png_exact_len(header_len: usize, filtered_len: usize) -> usize {
     let blocks = filtered_len.div_ceil(65_535).max(1);
@@ -146,6 +146,13 @@ impl Deflater {
     }
 }
 
+fn png_header_len(plte_trns: Option<(&[u8], Option<&[u8]>)>) -> usize {
+    let extra = plte_trns
+        .map(|(plte, trns)| 12 + plte.len() + trns.map_or(0, |t| 12 + t.len()))
+        .unwrap_or(0);
+    PNG_SIG.len() + 25 + extra
+}
+
 /// Frame `filtered` PNG scanlines directly into caller-owned `out` (clearing any previous bytes
 /// while reusing `out`'s existing heap capacity).
 #[inline]
@@ -177,10 +184,7 @@ fn encode_png_direct_into(
         out.extend_from_slice(&PNG_SIG);
         write_headers(out);
 
-        let idat_hdr = out.len();
-        out.extend_from_slice(&[0, 0, 0, 0, b'I', b'D', b'A', b'T']);
-        write_zlib_stored(out, filtered);
-        finalize_idat_chunks(out, idat_hdr);
+        write_stored_idat(out, filtered);
     }
     #[cfg(not(any(
         all(feature = "c-codecs", not(target_arch = "wasm32")),
@@ -226,6 +230,14 @@ fn adler32_slice(data: &[u8]) -> u32 {
     }
     (s2 << 16) | s1
 }
+#[cfg(any(target_arch = "wasm32", test))]
+fn write_stored_idat(out: &mut Vec<u8>, filtered: &[u8]) {
+    let idat_hdr = out.len();
+    out.extend_from_slice(&[0, 0, 0, 0, b'I', b'D', b'A', b'T']);
+    write_zlib_stored(out, filtered);
+    finalize_idat_chunks(out, idat_hdr);
+}
+
 /// Append an RFC 1950 / RFC 1951 uncompressed (stored-block) zlib stream for `data` directly into
 /// `out` with zero intermediate heap allocations.
 #[cfg(any(target_arch = "wasm32", test))]
@@ -885,10 +897,7 @@ fn write_png(
     // An empty `tRNS` is invalid per libpng ("tRNS: invalid") and means the
     // same as no `tRNS` (every entry opaque), so omit it.
     let plte_trns = plte_trns.map(|(plte, trns)| (plte, trns.filter(|t| !t.is_empty())));
-    let extra = plte_trns
-        .map(|(plte, trns)| 12 + plte.len() + trns.map_or(0, |t| 12 + t.len()))
-        .unwrap_or(0);
-    encode_png_direct_into(deflater, PNG_SIG.len() + 25 + extra, filtered, out, |dst| {
+    encode_png_direct_into(deflater, png_header_len(plte_trns), filtered, out, |dst| {
         write_chunk(dst, *b"IHDR", ihdr);
         if let Some((plte, trns)) = plte_trns {
             write_chunk(dst, *b"PLTE", plte);
@@ -1036,6 +1045,29 @@ mod filter_sub_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn stored_indexed_png_fits_exact_capacity_with_full_transparency_table() {
+        // A one-byte tRNS estimate fits the former 68 KiB pool tier, but 256 entries cross it.
+        let filtered = vec![0; (228 + 1) * 300];
+        let palette = [0; 3 * 256];
+        let alpha = [0; 256];
+        let header = png_header_len(Some((&palette, Some(&alpha))));
+        assert_eq!(header, 1081);
+        let needed = stored_png_exact_len(header, filtered.len());
+        assert_eq!(needed, 69_821);
+
+        let mut out = Vec::with_capacity(needed);
+        out.extend_from_slice(&PNG_SIG);
+        write_chunk(&mut out, *b"IHDR", &build_ihdr(228, 300, 8, 3));
+        write_chunk(&mut out, *b"PLTE", &palette);
+        write_chunk(&mut out, *b"tRNS", &alpha);
+        assert_eq!(out.len(), header);
+
+        write_stored_idat(&mut out, &filtered);
+        assert_eq!(out.len(), needed);
+        assert_eq!(out.capacity(), needed);
     }
 
     #[test]
