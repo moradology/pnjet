@@ -52,10 +52,9 @@ theorem selectLane_neon (a b c pa pb pc : Int) :
     selectLane a b c pa pb pc =
       if pa = min (min pa pb) pc then a
       else if pb = min (min pa pb) pc then b else c := by
-  dsimp only [selectLane]
-  by_cases h : pa = min (min pa pb) pc
-  · simp only [if_pos h]
-  · simp [h]
+  unfold selectLane
+  dsimp only
+  by_cases h : pa = min (min pa pb) pc <;> simp [h]
 
 /-- Separate the tie rule from the arithmetic that produces the distances. -/
 theorem selectLane_spec (a b c pa pb pc : Nat) :
