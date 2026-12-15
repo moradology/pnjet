@@ -2,53 +2,75 @@ import Lean
 
 namespace PnjetProofs.Filters
 
+def widen (x : BitVec 8) : BitVec 16 := BitVec.ofNat 16 x.toNat
+
+theorem widen_nat (x : BitVec 8) : (widen x).toNat = x.toNat := by
+  change x.toNat % 65536 = x.toNat
+  have hx := x.isLt
+  omega
+
+theorem widen_int (x : BitVec 8) : (widen x).toInt = (x.toNat : Int) := by
+  rw [BitVec.toInt_eq_toNat_bmod, widen_nat]
+  have hx := x.isLt
+  apply Int.bmod_eq_of_le <;> omega
+
 /-! Paeth decoding, one widened byte lane at a time. -/
 
-/-- RFC 2083 §6.6. Subtract in the integers, even when a + b < c. -/
-def paethSpec (a b c : Nat) : Nat :=
-  let p := (a : Int) + b - c
-  let pa := (p - a).natAbs
-  let pb := (p - b).natAbs
-  let pc := (p - c).natAbs
+/-- RFC 2083 §6.6, with unbounded intermediate arithmetic. -/
+def paethSpec (a b c : BitVec 8) : BitVec 8 :=
+  let p := (a.toNat : Int) + b.toNat - c.toNat
+  let pa := (p - a.toNat).natAbs
+  let pb := (p - b.toNat).natAbs
+  let pc := (p - c.toNat).natAbs
   if pa ≤ pb ∧ pa ≤ pc then a else if pb ≤ pc then b else c
 
-def absI16 (x : Int) : Int := max x (-x)
+/-- Each signed lane equals its mathematical difference, including the sum. -/
+theorem paeth_bounds (a b c : BitVec 8) :
+    let da := widen b - widen c
+    let db := widen a - widen c
+    let dc := da + db
+    da.toInt = (b.toNat : Int) - c.toNat ∧
+    db.toInt = (a.toNat : Int) - c.toNat ∧
+    dc.toInt = da.toInt + db.toInt ∧
+    (-255 ≤ da.toInt ∧ da.toInt ≤ 255) ∧
+    (-255 ≤ db.toInt ∧ db.toInt ≤ 255) ∧
+    (-510 ≤ dc.toInt ∧ dc.toInt ≤ 510) := by
+  dsimp only
+  have ha := a.isLt
+  have hb := b.isLt
+  have hc := c.isLt
+  have diff (x : BitVec 8) :
+      (widen x - widen c).toInt = (x.toNat : Int) - c.toNat := by
+    rw [BitVec.toInt_sub, widen_int, widen_int]
+    have hx := x.isLt
+    apply Int.bmod_eq_of_le <;> omega
+  rw [BitVec.toInt_add, diff b, diff a]
+  have sum :
+      ((b.toNat : Int) - c.toNat + ((a.toNat : Int) - c.toNat)).bmod (2^16) =
+        (b.toNat : Int) - c.toNat + ((a.toNat : Int) - c.toNat) := by
+    apply Int.bmod_eq_of_le <;> omega
+  rw [sum]
+  omega
+
+/-- Signed maximum after machine negation, as in SSE2. -/
+def absI16 (x : BitVec 16) : Int := max x.toInt (-x).toInt
+
+theorem absI16_safe (x : BitVec 16) (lo : -510 ≤ x.toInt) (hi : x.toInt ≤ 510) :
+    absI16 x = (x.toInt.natAbs : Int) := by
+  have neg : (-x).toInt = -x.toInt := by
+    rw [BitVec.toInt_neg]
+    apply Int.bmod_eq_of_le <;> omega
+  rw [absI16, neg]
+  omega
 
 /-- SSE2 uses disjoint masks. A true mask passes the entire lane. -/
-def selectLane (a b c pa pb pc : Int) : Int :=
+def selectLane (a b c : BitVec 8) (pa pb pc : Int) : BitVec 8 :=
   let m := min (min pa pb) pc
   let maskA := pa = m
   let maskB := ¬maskA ∧ pb = m
   if maskA then a else if maskB then b else c
 
-def paethSimd (a b c : Int) : Int :=
-  let da := b - c
-  let db := a - c
-  let dc := da + db
-  selectLane a b c (absI16 da) (absI16 db) (absI16 dc)
-
-theorem paeth_bounds (a b c : Nat) (ha : a ≤ 255) (hb : b ≤ 255) (hc : c ≤ 255) :
-    let da := (b : Int) - c
-    let db := (a : Int) - c
-    let dc := da + db
-    (-255 ≤ da ∧ da ≤ 255) ∧ (-255 ≤ db ∧ db ≤ 255) ∧
-    (-510 ≤ dc ∧ dc ≤ 510) := by
-  dsimp only
-  omega
-
-/-- The symmetric range excludes -32768, so negation and NEON vabs are safe. -/
-theorem absI16_safe (x : Int) (lo : -510 ≤ x) (hi : x ≤ 510) :
-    (-32767 ≤ x ∧ x ≤ 32767) ∧ (-32767 ≤ -x ∧ -x ≤ 32767) ∧
-    absI16 x ≤ 32767 := by
-  unfold absI16
-  omega
-
-theorem absI16_eq (x : Int) : absI16 x = (x.natAbs : Int) := by
-  unfold absI16
-  omega
-
-/-- NEON nests two vbsl operations. The outer mask gives the first byte priority. -/
-theorem selectLane_neon (a b c pa pb pc : Int) :
+theorem selectLane_neon (a b c : BitVec 8) (pa pb pc : Int) :
     selectLane a b c pa pb pc =
       if pa = min (min pa pb) pc then a
       else if pb = min (min pa pb) pc then b else c := by
@@ -57,10 +79,9 @@ theorem selectLane_neon (a b c pa pb pc : Int) :
   · simp only [ite_eq_left h]
   · simp only [h, ite_false, not_false_eq_true, true_and]
 
-/-- Separate the tie rule from the arithmetic that produces the distances. -/
-theorem selectLane_spec (a b c pa pb pc : Nat) :
+theorem selectLane_spec (a b c : BitVec 8) (pa pb pc : Nat) :
     selectLane a b c pa pb pc =
-      ((if pa ≤ pb ∧ pa ≤ pc then a else if pb ≤ pc then b else c : Nat) : Int) := by
+      if pa ≤ pb ∧ pa ≤ pc then a else if pb ≤ pc then b else c := by
   rw [selectLane_neon]
   by_cases ha : pa ≤ pb ∧ pa ≤ pc
   · have firstWins : (pa : Int) = min (min (pa : Int) pb) pc := by omega
@@ -73,24 +94,40 @@ theorem selectLane_spec (a b c pa pb pc : Nat) :
     · have secondLoses : (pb : Int) ≠ min (min (pa : Int) pb) pc := by omega
       rw [ite_eq_right secondLoses, ite_eq_right hb]
 
-theorem paeth_equiv (a b c : Nat) (_ha : a ≤ 255) (_hb : b ≤ 255) (_hc : c ≤ 255) :
-    paethSimd a b c = (paethSpec a b c : Int) := by
+def paethSimd (a b c : BitVec 8) : BitVec 8 :=
+  let da := widen b - widen c
+  let db := widen a - widen c
+  selectLane a b c (absI16 da) (absI16 db) (absI16 (da + db))
+
+theorem paeth_equiv (a b c : BitVec 8) : paethSimd a b c = paethSpec a b c := by
+  obtain ⟨da, db, dc, ra, rb, rc⟩ := paeth_bounds a b c
   dsimp only [paethSimd, paethSpec]
-  rw [absI16_eq, absI16_eq, absI16_eq, selectLane_spec]
-  rw [show (a : Int) + b - c - a = (b : Int) - c by omega,
-      show (a : Int) + b - c - b = (a : Int) - c by omega,
-      show (a : Int) + b - c - c = ((b : Int) - c) + ((a : Int) - c) by omega]
+  have ea := absI16_safe (widen b - widen c) (by omega) (by omega)
+  have eb := absI16_safe (widen a - widen c) (by omega) (by omega)
+  rw [ea, eb,
+      absI16_safe _ rc.1 rc.2, dc, da, db, selectLane_spec]
+  rw [show (a.toNat : Int) + b.toNat - c.toNat - a.toNat = (b.toNat : Int) - c.toNat by omega,
+      show (a.toNat : Int) + b.toNat - c.toNat - b.toNat = (a.toNat : Int) - c.toNat by omega,
+      show (a.toNat : Int) + b.toNat - c.toNat - c.toNat =
+        (b.toNat : Int) - c.toNat + ((a.toNat : Int) - c.toNat) by omega]
 
-/-! Average decoding. The predictor is widened, but _mm_add_epi8 wraps each byte. -/
+/-! Average decoding. The widened shift precedes the wrapping byte addition. -/
 
-theorem avg_predictor (a b : Nat) (ha : a ≤ 255) (hb : b ≤ 255) :
-    a + b ≤ 510 ∧ ((a + b) >>> 1) = (a + b) / 2 ∧ (a + b) / 2 ≤ 255 := by
-  exact ⟨by omega, Nat.shiftRight_eq_div_pow (a + b) 1, by omega⟩
+def avgLane (a b : BitVec 8) : BitVec 8 :=
+  BitVec.ofNat 8 ((widen a + widen b) >>> 1).toNat
 
-theorem avg_reconstruct (a b cur : Nat) (ha : a ≤ 255) (hb : b ≤ 255) (hc : cur ≤ 255) :
-    cur + (a + b) / 2 ≤ 510 ∧
-    ((cur + (a + b) / 2) &&& 0xFF) = (cur + (a + b) / 2) % 256 := by
-  exact ⟨by omega, Nat.and_two_pow_sub_one_eq_mod (cur + (a + b) / 2) 8⟩
+theorem avg_predictor (a b : BitVec 8) :
+    (avgLane a b).toNat = (a.toNat + b.toNat) / 2 := by
+  have ha := a.isLt
+  have hb := b.isLt
+  change ((widen a + widen b) >>> 1).toNat % 256 = _
+  rw [BitVec.toNat_ushiftRight, BitVec.toNat_add, widen_nat, widen_nat,
+      Nat.shiftRight_eq_div_pow]
+  omega
+
+theorem avg_reconstruct (a b cur : BitVec 8) :
+    (cur + avgLane a b).toNat = (cur.toNat + (a.toNat + b.toNat) / 2) % 256 := by
+  rw [BitVec.toNat_add, avg_predictor]
 
 /-! Sub encoding. AVX2 alignr(cur, prev), NEON vext(prev, cur), and the WASM
 shuffle all read 16 consecutive bytes from prev followed by cur. -/

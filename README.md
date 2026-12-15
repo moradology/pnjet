@@ -71,21 +71,22 @@ Other targets use portable scalar code.
 
 ## Safety
 
-`unsafe` is used only for SIMD intrinsics. Library code (excluding tests) has
-14 `unsafe` sites: 3 `unsafe fn` (the AVX2 Sub filter and the SSE2/NEON Paeth
-step helpers) and 11 `unsafe` blocks around SSE2, AVX2, NEON and `simd128`
-loads, stores and arithmetic. All but the `simd128` block carry a `SAFETY`
-comment. Unit tests add 4 more `unsafe` calls that compare the AVX2 path with the scalar one. All
-other code, including PNG parsing, inflate and framing, is safe Rust.
+Production code uses `unsafe` at 12 SIMD sites. The AVX2 Sub filter
+`filter_sub_avx2` is the only `unsafe fn`. All 11 `unsafe` blocks across
+SSE2, AVX2, NEON and WebAssembly `simd128` have `SAFETY` comments.
+Unit tests add four unsafe calls comparing AVX2 with scalar code.
+PNG parsing, inflation and framing use safe Rust.
 
 ## Verification
 
-[Lean 4 proofs](proofs/lean) show that Paeth picks the same byte as the PNG
-specification, including ties, and that Average rounds down and wraps the
-result to one byte. For pixels of 1–4 bytes, the Sub encoder selects the
-correct byte from the pixel to the left, or zero at the start of the row,
-in every full 16-byte block. These proofs cover standalone mathematical
-models written by hand. They are not mechanically extracted from Rust.
+The [Lean 4 proofs](proofs/lean) cover handwritten models of individual
+filter operations. For byte inputs, Paeth's signed 16-bit arithmetic
+does not overflow and its predictor follows RFC 2083's tie order (left,
+above, upper left). Average rounds the widened sum down after division
+by two and reconstructs the byte modulo 256. For 1–4 bytes per pixel,
+the Sub model selects the left byte or zero at the row start in each
+full 16-byte block. The proofs do not establish equivalence to the Rust
+implementation, correctness of full row loops or scalar tails, or memory safety.
 
 [`oracle/check.py`](oracle/check.py) compares exact samples against libpng
 (via `imagecodecs`) across all filter types, odd widths, bit depths and color

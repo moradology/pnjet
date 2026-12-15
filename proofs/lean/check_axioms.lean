@@ -17,9 +17,13 @@ run_cmd
     for ax in deps do
       unless allowed.contains ax do
         throwError "{decl.name} depends on forbidden axiom {ax}"
-    if let .thmInfo _ := decl then
+    -- Count source declarations in the namespace. Generated helpers nested
+    -- under a declaration are audited above but do not affect this count.
+    match decl with
+    | .thmInfo _ | .defnInfo _ | .opaqueInfo _ =>
       if (privateToUserName decl.name).getPrefix == `PnjetProofs.Filters then
         count := count + 1
-  if count == 0 then
-    throwError "No named theorems found"
-  logInfo m!"PnjetProofs.Filters passed the axiom audit ({count} named theorems)"
+    | _ => pure ()
+  if count != 17 then
+    throwError "Expected 17 named declarations in PnjetProofs.Filters, found {count}"
+  logInfo m!"PnjetProofs.Filters passed the axiom audit ({count} named declarations)"
