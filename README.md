@@ -90,7 +90,9 @@ implementation, correctness of full row loops or scalar tails, or memory safety.
 
 [`oracle/check.py`](oracle/check.py) compares exact samples against libpng
 (via `imagecodecs`) across all filter types, odd widths, bit depths and color
-types, using PyPNG for Adam7 inputs. It runs both compression backends:
+types. It checks Gray and RGB `tRNS` keys before 16-bit samples are narrowed,
+indexed Adam7 images with and without transparency, empty passes, and all
+five filters in each Adam7 pass. It runs both compression backends:
 
 ```sh
 uv run --no-project --python 3.12 oracle/check.py
