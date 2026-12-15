@@ -52,9 +52,10 @@ theorem selectLane_neon (a b c pa pb pc : Int) :
     selectLane a b c pa pb pc =
       if pa = min (min pa pb) pc then a
       else if pb = min (min pa pb) pc then b else c := by
-  unfold selectLane
-  dsimp only
-  by_cases h : pa = min (min pa pb) pc <;> simp [h]
+  dsimp only [selectLane]
+  by_cases h : pa = min (min pa pb) pc
+  · simp only [ite_eq_left h]
+  · simp only [h, ite_false, not_false_eq_true, true_and]
 
 /-- Separate the tie rule from the arithmetic that produces the distances. -/
 theorem selectLane_spec (a b c pa pb pc : Nat) :
@@ -63,14 +64,14 @@ theorem selectLane_spec (a b c pa pb pc : Nat) :
   rw [selectLane_neon]
   by_cases ha : pa ≤ pb ∧ pa ≤ pc
   · have firstWins : (pa : Int) = min (min (pa : Int) pb) pc := by omega
-    rw [if_pos firstWins, if_pos ha]
+    rw [ite_eq_left firstWins, ite_eq_left ha]
   · have firstLoses : (pa : Int) ≠ min (min (pa : Int) pb) pc := by omega
-    rw [if_neg firstLoses, if_neg ha]
+    rw [ite_eq_right firstLoses, ite_eq_right ha]
     by_cases hb : pb ≤ pc
     · have secondWins : (pb : Int) = min (min (pa : Int) pb) pc := by omega
-      rw [if_pos secondWins, if_pos hb]
+      rw [ite_eq_left secondWins, ite_eq_left hb]
     · have secondLoses : (pb : Int) ≠ min (min (pa : Int) pb) pc := by omega
-      rw [if_neg secondLoses, if_neg hb]
+      rw [ite_eq_right secondLoses, ite_eq_right hb]
 
 theorem paeth_equiv (a b c : Nat) (_ha : a ≤ 255) (_hb : b ≤ 255) (_hc : c ≤ 255) :
     paethSimd a b c = (paethSpec a b c : Int) := by
