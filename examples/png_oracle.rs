@@ -16,7 +16,7 @@ fn main() {
         let decoded = pnjet::decode_png_image(&fs::read(path("png")).unwrap()).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (w, h));
         assert_eq!(decoded.pixels(), fs::read(path("raw")).unwrap(), "{}", line);
-        if fields.get(5) == Some(&"adam7") {
+        if fields.get(5) == Some(&"decode-only") {
             continue;
         }
         let color = match ct {
