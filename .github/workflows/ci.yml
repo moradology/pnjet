@@ -30,6 +30,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --no-default-features --all-targets -- -D warnings
       - run: cargo test --all-targets
       # Native tests also compile the WASM pool through cfg(test). Check the standalone library separately.
       - run: cargo check --lib --no-default-features
@@ -62,12 +63,16 @@ jobs:
           targets: wasm32-unknown-unknown, wasm32-wasip1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - uses: bytecodealliance/actions/wasmtime/setup@9152e710e9f7182e4c29ad218e4f335a7b203613 # v1
-      # Cargo.lock is ignored. Use the same resolution for all four builds.
+      # Cargo.lock is ignored. Use the same resolution for all builds.
       - run: cargo generate-lockfile
       - name: Check wasm32 with and without SIMD
         run: |
           cargo check --locked --lib --target wasm32-unknown-unknown
           RUSTFLAGS="-C target-feature=+simd128" cargo check --locked --lib --target wasm32-unknown-unknown
+      - name: Check wasm32 with and without SIMD (no default features)
+        run: |
+          cargo check --locked --lib --target wasm32-unknown-unknown --no-default-features
+          RUSTFLAGS="-C target-feature=+simd128" cargo check --locked --lib --target wasm32-unknown-unknown --no-default-features
       - name: Test under Wasmtime with and without SIMD
         env:
           CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
@@ -100,4 +105,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b0370f15e7a32973a9170f1a645263f87c5f1d19 # 1.88.0
-      - run: cargo check --lib
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo check --all-targets
+      - run: cargo test --lib --tests
