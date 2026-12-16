@@ -51,7 +51,7 @@ jobs:
           cargo kani setup
       - run: cargo kani --output-format terse -j 2
 
-  release-checks:
+  wasm:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -59,11 +59,29 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown, wasm32-wasip1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: bytecodealliance/actions/wasmtime/setup@9152e710e9f7182e4c29ad218e4f335a7b203613 # v1
+      # Cargo.lock is ignored. Use the same resolution for all four builds.
+      - run: cargo generate-lockfile
       - name: Check wasm32 with and without SIMD
         run: |
-          cargo check --lib --target wasm32-unknown-unknown
-          RUSTFLAGS="-C target-feature=+simd128" cargo check --target wasm32-unknown-unknown
+          cargo check --locked --lib --target wasm32-unknown-unknown
+          RUSTFLAGS="-C target-feature=+simd128" cargo check --locked --lib --target wasm32-unknown-unknown
+      - name: Test under Wasmtime with and without SIMD
+        env:
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+        run: |
+          cargo test --locked --lib --tests --target wasm32-wasip1
+          RUSTFLAGS="-C target-feature=+simd128" cargo test --locked --lib --tests --target wasm32-wasip1
+
+  release-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - run: cargo doc --no-deps
         env:
           RUSTDOCFLAGS: -D warnings

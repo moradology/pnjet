@@ -72,7 +72,13 @@ fn direct_png_encoding_is_byte_identical_to_two_buffer_reference() {
         {
             use std::io::Write;
             let mut z = Vec::new();
-            let mut enc = flate2::write::ZlibEncoder::new(&mut z, flate2::Compression::fast());
+            // The wasm encoder emits stored DEFLATE blocks.
+            let level = if cfg!(target_arch = "wasm32") {
+                flate2::Compression::none()
+            } else {
+                flate2::Compression::fast()
+            };
+            let mut enc = flate2::write::ZlibEncoder::new(&mut z, level);
             enc.write_all(input).unwrap();
             enc.finish().unwrap();
             z
