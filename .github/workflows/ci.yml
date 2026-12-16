@@ -29,6 +29,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo fmt --check
+      - run: cargo fmt --manifest-path fuzz/Cargo.toml --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo clippy --no-default-features --all-targets -- -D warnings
       - run: cargo test --all-targets
@@ -36,6 +37,23 @@ jobs:
       - run: cargo check --lib --no-default-features
       - run: cargo test --no-default-features --all-targets
       - run: cargo test --doc
+
+  fuzz-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo +nightly install --locked cargo-fuzz --version 0.13.2
+      - name: Smoke test libdeflater and zlib-rs
+        run: |
+          limits=(-max_total_time=15 -timeout=10 -rss_limit_mb=1024)
+          for target in png_roundtrip indexed_roundtrip png_pixel_diff; do
+            cargo +nightly fuzz run "$target" -- "${limits[@]}"
+            cargo +nightly fuzz run --no-default-features "$target" -- "${limits[@]}"
+          done
 
   kani:
     env:
@@ -94,6 +112,9 @@ jobs:
       - name: Check packaged documentation and licenses
         run: |
           cargo package --list > "$RUNNER_TEMP/contents.txt"
+          if grep '^fuzz/' "$RUNNER_TEMP/contents.txt"; then
+            exit 1
+          fi
           for file in README.md LICENSE-MIT LICENSE-APACHE; do
             grep -Fx "$file" "$RUNNER_TEMP/contents.txt"
           done

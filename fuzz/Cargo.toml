@@ -1,0 +1,39 @@
+[package]
+name = "pnjet-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[features]
+default = ["pnjet/c-codecs"]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+png = "0.18"
+pnjet = { path = "..", default-features = false }
+
+[[bin]]
+name = "png_roundtrip"
+path = "fuzz_targets/png_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "indexed_roundtrip"
+path = "fuzz_targets/indexed_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "png_pixel_diff"
+path = "fuzz_targets/png_pixel_diff.rs"
+test = false
+doc = false
+bench = false
