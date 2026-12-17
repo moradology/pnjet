@@ -22,16 +22,21 @@ Apple Silicon, `png` 0.17.16):
 | `png` Fast, Sub filter | 406 KB | 126% | 0.37× (2.7× faster) |
 | `png` Fast, adaptive filter | 386 KB | 120% | 0.61× (1.6× faster) |
 | **`pnjet`** | **321 KB** | **100%** | **1.0× (~94 µs/tile)** |
-| `png` Default, adaptive filter | 332 KB | 103% | 4.6× slower |
+| `png` Default, adaptive filter | 332 KB | 103% | ~5× slower |
 | `png` Best, adaptive filter | 330 KB | 103% | 25× slower |
 
 `pnjet`, `png` Fast+Sub and `png` Fast+adaptive are Pareto-optimal: nothing
 else tested is both faster and smaller. `png` Default and Best are dominated.
-They cost 4.6–25× more time for slightly larger files on these tiles. The
+They cost roughly 5–25× more time for slightly larger files on these tiles. The
 `png` Fast presets are faster but produce 20–26% larger files. Choose `pnjet`
 when you encode per request and want small files cheaply. If encoding is
 cached or offline, or CPU matters more than bytes, a different point on the
 curve may suit you better.
+
+![Pareto frontier of PNG size vs encode time on 12 OpenStreetMap tiles](https://raw.githubusercontent.com/moradology/pnjet/main/benchmarks/pareto.png)
+
+To reproduce, see [`benchmarks/pareto`](benchmarks/pareto) and
+[`benchmarks/README.md`](benchmarks/README.md).
 
 Decoding is not a strength: on the same tiles, decoding to RGBA took about
 1.4× as long as the `png` crate (1.09 ms vs 0.80 ms for all 12). The tiles

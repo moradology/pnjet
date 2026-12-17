@@ -1,0 +1,12 @@
+[package]
+name = "pnjet-pareto"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone: keeps the `png` comparison dependency out of the library.
+[workspace]
+
+[dependencies]
+pnjet = { path = "../.." }
+png = "=0.17.16"
