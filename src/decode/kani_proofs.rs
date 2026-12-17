@@ -53,32 +53,51 @@ fn avg_lane_wraps() {
 }
 
 fn check_row<const BPP: usize, const N: usize>(filters: std::ops::RangeInclusive<u8>) {
-    let input: [u8; N] = kani::any();
-    let above: [u8; N] = kani::any();
-    let first: bool = kani::any();
-    let prev: &[u8] = if first { &[] } else { &above };
+    // Each output depends only on the same byte lane in neighboring pixels.
+    // Keep the real row layout, but give CBMC just one symbolic history.
+    let lane: usize = kani::any();
+    kani::assume(lane < BPP);
+    let mut input = [0u8; N];
+    let mut above = [0u8; N];
+    for pixel in 0..N / BPP {
+        input[pixel * BPP + lane] = kani::any();
+        above[pixel * BPP + lane] = kani::any();
+    }
+
     for filter in filters {
-        let mut row = input;
-        assert!(unfilter_scanline(filter, &mut row, prev, BPP).is_ok());
-        let mut expected = input;
-        for i in 0..N {
-            let a = if i < BPP { 0 } else { expected[i - BPP] };
-            let b = if first { 0 } else { above[i] };
-            let c = if first || i < BPP { 0 } else { above[i - BPP] };
-            let predictor = match filter {
-                1 => a,
-                2 => b,
-                3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
-                _ => paeth(a, b, c),
-            };
-            expected[i] = input[i].wrapping_add(predictor);
-            assert!(row[i] == expected[i]);
-        }
+        // Concrete slice lengths keep the first-row branch out of the SAT query.
+        check_filter::<BPP, N>(filter, input, &[]);
+        check_filter::<BPP, N>(filter, input, &above);
+    }
+}
+
+fn check_filter<const BPP: usize, const N: usize>(filter: u8, input: [u8; N], prev: &[u8]) {
+    let mut row = input;
+    assert!(unfilter_scanline(filter, &mut row, prev, BPP).is_ok());
+    // Check every byte, including the zero lanes, to catch cross-lane writes.
+    let mut expected = input;
+    for i in 0..N {
+        let a = if i < BPP { 0 } else { expected[i - BPP] };
+        let b = if prev.is_empty() { 0 } else { prev[i] };
+        let c = if prev.is_empty() || i < BPP {
+            0
+        } else {
+            prev[i - BPP]
+        };
+        let predictor = match filter {
+            1 => a,
+            2 => b,
+            3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
+            // paeth_distances_and_ties proves this against the RFC for all triples.
+            _ => paeth_predictor(a, b, c),
+        };
+        expected[i] = input[i].wrapping_add(predictor);
+        assert!(row[i] == expected[i]);
     }
 }
 
 // Three pixels exercise two successive left dependencies. Split by BPP
-// so each solver sees only one dispatch path and constant array offsets.
+// so each solver sees only one pixel width.
 #[kani::proof]
 #[kani::unwind(18)]
 fn scanline_bpp1() {

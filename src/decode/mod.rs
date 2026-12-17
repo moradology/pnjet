@@ -146,7 +146,9 @@ pub(crate) fn unfilter_avg4_sse2(row: &mut [u8], prev: &[u8]) {
 ))]
 #[inline(always)]
 fn load_px_u32<const BPP: usize>(px: &[u8]) -> u32 {
-    const { assert!(BPP == 3 || BPP == 4) };
+    const {
+        assert!(BPP == 3 || BPP == 4);
+    };
     if BPP == 4 {
         u32::from_ne_bytes([px[0], px[1], px[2], px[3]])
     } else {
@@ -165,7 +167,9 @@ fn load_px_u32<const BPP: usize>(px: &[u8]) -> u32 {
 ))]
 #[inline(always)]
 fn store_px_u32<const BPP: usize>(dst: &mut [u8], val: u32) {
-    const { assert!(BPP == 3 || BPP == 4) };
+    const {
+        assert!(BPP == 3 || BPP == 4);
+    };
     let out = val.to_ne_bytes();
     dst[..BPP].copy_from_slice(&out[..BPP]);
 }

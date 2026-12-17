@@ -62,7 +62,9 @@ mod model {
     }
 
     pub(crate) fn _mm_srli_epi16<const N: i32>(a: __m128i) -> __m128i {
-        const { assert!(N >= 0 && N <= 255) };
+        const {
+            assert!(N >= 0 && N <= 255);
+        };
         words(|i| (word(a, i) as u16).checked_shr(N as u32).unwrap_or(0) as i16)
     }
 
@@ -109,7 +111,9 @@ mod model {
     }
 
     pub(crate) fn _mm_alignr_epi8<const N: i32>(a: __m128i, b: __m128i) -> __m128i {
-        const { assert!(N >= 0 && N <= 255) };
+        const {
+            assert!(N >= 0 && N <= 255);
+        };
         core::array::from_fn(|i| match i + N as usize {
             j @ 0..16 => b[j],
             j @ 16..32 => a[j - 16],
