@@ -9,7 +9,7 @@ use crate::simd_intrinsics::__m128i;
 use std::borrow::Cow;
 use std::iter::zip;
 
-use crate::{ColorType, DecodedImage, Error, MAX_DECODED_BYTES, inflate_zlib_into};
+use crate::{ColorType, Error, Image, MAX_DECODED_BYTES, inflate_zlib_into};
 
 fn chunk_err(reason: &'static str) -> Error {
     Error::InvalidChunk { reason }
@@ -576,7 +576,7 @@ fn validate_ihdr(data: &[u8], max_bytes: usize) -> Result<Ihdr, Error> {
     // Header-level bound using the smallest output layout this color type can
     // decode to (Gray -> 1 channel, RGB/Indexed -> 3, GrayAlpha/RGBA -> 4).
     // Whether `tRNS` widens the output to RGBA is unknown until later chunks,
-    // so `decode_png_image` re-checks the exact size before allocating.
+    // so `decode` re-checks the exact size before allocating.
     let min_out_channels: usize = match color_type {
         0 => 1,
         2 | 3 => 3,
@@ -748,13 +748,13 @@ fn next_chunk<'a>(chunks: &mut &'a [u8]) -> Result<(&'a [u8; 4], &'a [u8]), Erro
     Ok((kind, payload))
 }
 
-/// Decode a PNG payload into a compact 8-bit [`DecodedImage`].
+/// Decode a PNG payload into a compact 8-bit [`Image`].
 ///
 /// Output is [`ColorType::Gray`], [`ColorType::Rgb`] (RGB or opaque Indexed), or
 /// [`ColorType::Rgba`].
 /// GrayAlpha and any image with effective `tRNS` transparency become RGBA;
 /// 16-bit samples keep their high byte; sub-8-bit gray is scaled to 8 bits.
-pub fn decode_png_image(src: &[u8]) -> Result<DecodedImage, Error> {
+pub fn decode(src: &[u8]) -> Result<Image, Error> {
     Decoder::new().decode(src)
 }
 
@@ -1209,27 +1209,17 @@ fn check_rgba_size(ihdr: Ihdr, max_bytes: usize) -> Result<(), Error> {
 }
 
 /// Convenience wrapper decoding any PNG into RGBA8 `(width, height, rgba_bytes)`.
-pub fn decode_png_rgba(src: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
+pub fn decode_rgba(src: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
     let mut rgba = Vec::new();
     let (width, height) = Decoder::new().decode_rgba_into(src, &mut rgba)?;
     Ok((width, height, rgba))
 }
 
-/// Alias for [`decode_png_image`].
-pub fn decode(png: &[u8]) -> Result<DecodedImage, Error> {
-    decode_png_image(png)
-}
-
-/// Alias for [`decode_png_rgba`].
-pub fn decode_rgba(png: &[u8]) -> Result<(u32, u32, Vec<u8>), Error> {
-    decode_png_rgba(png)
-}
-
 /// Reusable PNG decoder, the counterpart of [`Encoder`](crate::Encoder).
 ///
 /// Keeps inflate/scanline scratch between calls. Reuse the destination with
-/// [`Decoder::decode_rgba_into`] to avoid repeated output allocations. Output is identical to [`decode_png_image`] /
-/// [`decode_png_rgba`].
+/// [`Decoder::decode_rgba_into`] to avoid repeated output allocations. Output is identical to [`decode`] /
+/// [`decode_rgba`].
 ///
 /// The decoded-output limit defaults to [`MAX_DECODED_BYTES`] (256 MiB) and can
 /// be lowered with [`Decoder::with_max_bytes`]; values above the default are
@@ -1283,8 +1273,8 @@ impl Decoder {
         self
     }
 
-    /// Decode a PNG like [`decode_png_image`], reusing internal inflate scratch.
-    pub fn decode(&mut self, png: &[u8]) -> Result<DecodedImage, Error> {
+    /// Decode a PNG like [`decode`], reusing internal inflate scratch.
+    pub fn decode(&mut self, png: &[u8]) -> Result<Image, Error> {
         let mut pixels = Vec::new();
         let (width, height, color_type) = decode_core(
             png,
@@ -1293,7 +1283,7 @@ impl Decoder {
             &mut pixels,
             OutputMode::Compact,
         )?;
-        Ok(DecodedImage {
+        Ok(Image {
             width,
             height,
             color_type,

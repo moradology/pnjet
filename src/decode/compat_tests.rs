@@ -176,14 +176,14 @@ fn trns_key_is_masked_to_bit_depth() {
                 &[chunk(b"tRNS", trns)],
                 &zlib(&raw),
             );
-            let img = decode_png_image(&png).unwrap();
+            let img = decode(&png).unwrap();
             assert_eq!(img.color_type(), ColorType::Rgba);
             assert_eq!(
                 img.pixels(),
                 &want[..],
                 "ct={ct} bd={bd} trns={trns:02x?} interlace={interlace}"
             );
-            let (_, _, rgba) = decode_png_rgba(&png).unwrap();
+            let (_, _, rgba) = decode_rgba(&png).unwrap();
             assert_eq!(rgba, want);
         }
     }
@@ -195,7 +195,7 @@ fn trns_high_bits_match_reported_oracle_pixels() {
     let gray = |bd: u8, sample: u16, trns: [u8; 2]| {
         let raw = filtered_scanlines(1, 1, 1, bd, false, &[sample]);
         let png = build_png(1, 1, bd, 0, false, &[chunk(b"tRNS", &trns)], &zlib(&raw));
-        decode_png_rgba(&png).unwrap().2
+        decode_rgba(&png).unwrap().2
     };
     assert_eq!(gray(8, 1, [0x01, 0x01]), [1, 1, 1, 0]);
     assert_eq!(gray(1, 1, [0x00, 0x03]), [255, 255, 255, 0]);
@@ -204,7 +204,7 @@ fn trns_high_bits_match_reported_oracle_pixels() {
     let raw = filtered_scanlines(1, 1, 3, 8, false, &[1, 2, 3]);
     let trns = [0x01, 0x01, 0x00, 0x02, 0x00, 0x03];
     let png = build_png(1, 1, 8, 2, false, &[chunk(b"tRNS", &trns)], &zlib(&raw));
-    assert_eq!(decode_png_rgba(&png).unwrap().2, [1, 2, 3, 0]);
+    assert_eq!(decode_rgba(&png).unwrap().2, [1, 2, 3, 0]);
 }
 
 /// A zlib stream that inflates to more than the header implies is a corrupt
@@ -218,15 +218,15 @@ fn excess_inflated_idat_is_corrupt_stream_not_limit_exceeded() {
         let raw = filtered_scanlines(w, h, 4, 8, interlace, &px);
         let exact = build_png(w, h, 8, 6, interlace, &[], &zlib(&raw));
         let want: Vec<u8> = px.iter().map(|&s| s as u8).collect();
-        assert_eq!(decode_png_rgba(&exact).unwrap().2, want);
+        assert_eq!(decode_rgba(&exact).unwrap().2, want);
 
         for extra in [1usize, 10, 4096] {
             let mut padded = raw.clone();
             padded.resize(raw.len() + extra, 0);
             let png = build_png(w, h, 8, 6, interlace, &[], &zlib(&padded));
             for err in [
-                decode_png_image(&png).unwrap_err(),
-                decode_png_rgba(&png).unwrap_err(),
+                decode(&png).unwrap_err(),
+                decode_rgba(&png).unwrap_err(),
                 Decoder::new().decode(&png).unwrap_err(),
             ] {
                 assert!(
@@ -266,7 +266,7 @@ fn sync_flush_after_every_gray_scanline() {
         let f = 2 * pixels.len();
         assert!(idat.len() > f + f / 8 + 1024);
         let png = build_png(1, h, 8, 0, false, &[], &idat);
-        assert_eq!(decode_png_image(&png).unwrap().pixels(), pixels);
+        assert_eq!(decode(&png).unwrap().pixels(), pixels);
         let mut tight = Decoder::new().with_max_bytes(pixels.len() - 1);
         assert!(matches!(
             tight.decode(&png),
@@ -283,7 +283,7 @@ fn long_axes_packed_adam7() {
         let samples: Vec<_> = (0..w * h).map(|i| (i % 4) as u16).collect();
         let rows = filtered_scanlines(w, h, 1, 2, true, &samples);
         let png = build_png(w, h, 2, 0, true, &[], &zlib(&rows));
-        let img = decode_png_image(&png).unwrap();
+        let img = decode(&png).unwrap();
         assert!(
             img.pixels()
                 .iter()
@@ -307,7 +307,7 @@ fn compressed_limit_counts_all_idats() {
         };
         let png = build_png(1, 1, 8, 0, false, chunks, &stream[split..]);
         assert!(matches!(
-            decode_png_image(&png),
+            decode(&png),
             Err(Error::LimitExceeded {
                 what: "compressed IDAT"
             })
@@ -388,7 +388,7 @@ fn direct_rgba_matches_compact_expansion() {
                 for adam7 in [false, true] {
                     let rows = filtered_scanlines(w, h, channels, depth, adam7, &samples);
                     let png = build_png(w, h, depth, ct, adam7, &pre, &zlib(&rows));
-                    let compact = decode_png_image(&png).unwrap();
+                    let compact = decode(&png).unwrap();
                     let ch = compact.color_type().channels() as usize;
                     let expected: Vec<_> = compact
                         .pixels()
@@ -403,7 +403,7 @@ fn direct_rgba_matches_compact_expansion() {
                     if matches!(ct, 0 | 2) && alpha.is_some() {
                         assert_eq!((expected[3], expected[7]), (0, 255));
                     }
-                    let (rw, rh, rgba) = decode_png_rgba(&png).unwrap();
+                    let (rw, rh, rgba) = decode_rgba(&png).unwrap();
                     assert_eq!((rw, rh), (w, h));
                     assert_eq!(
                         rgba, expected,

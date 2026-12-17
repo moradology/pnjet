@@ -1,4 +1,4 @@
-use pnjet::{BitDepth, ColorType, Encoder, decode_png_image, decode_png_rgba};
+use pnjet::{BitDepth, ColorType, Encoder, decode, decode_rgba};
 use std::io::Cursor;
 
 pub enum Mode {
@@ -69,27 +69,18 @@ pub fn exercise(data: &[u8], mode: Mode) {
         .collect();
 
     let mut enc = Encoder::new();
-    let mut out = vec![0xaa; 64];
-    let allocated = if indexed {
-        let png = enc.encode_indexed(&raw, w, h, &palette, trns).unwrap();
-        enc.encode_indexed_into(&raw, w, h, &palette, trns, &mut out)
-            .unwrap();
-        png
+    let (allocated, out) = if indexed {
+        (
+            pnjet::encode_indexed(&raw, w, h, &palette, trns).unwrap(),
+            enc.encode_indexed(&raw, w, h, &palette, trns).unwrap(),
+        )
     } else {
-        let png = enc.encode(&raw, w, h, color, depth).unwrap();
-        enc.encode_into(&raw, w, h, color, depth, &mut out).unwrap();
-        png
+        let filtered = filter_rows(&raw, w as usize * bpp, bpp, filter);
+        (
+            enc.encode(&raw, w, h, color, depth).unwrap(),
+            pnjet::encode_filtered(&filtered, w, h, color, depth).unwrap(),
+        )
     };
-    assert_eq!(allocated, out);
-
-    let filtered = filter_rows(&raw, w as usize * bpp, bpp, filter);
-    if indexed {
-        enc.encode_indexed_prefiltered_into(&filtered, w, h, &palette, trns, &mut out)
-            .unwrap();
-    } else {
-        enc.encode_prefiltered_into(&filtered, w, h, color, depth, &mut out)
-            .unwrap();
-    }
 
     // pnjet keeps the high byte and expands GrayAlpha and palette images.
     let layout = match color {
@@ -124,13 +115,14 @@ pub fn exercise(data: &[u8], mode: Mode) {
         .copied()
         .collect();
     for encoded in [&allocated, &out] {
-        let img = decode_png_image(encoded).unwrap();
+        let img = decode(encoded).unwrap();
         assert_eq!(
             (img.width(), img.height(), img.color_type()),
             (w, h, layout)
         );
         assert_eq!(img.pixels(), native);
-        let (width, height, pixels) = decode_png_rgba(encoded).unwrap();
+        let (width, height, pixels) = decode_rgba(encoded).unwrap();
+        assert_eq!(img.into_rgba8().unwrap(), pixels);
         assert_eq!((width, height), (w, h));
         assert_eq!(pixels, rgba);
 

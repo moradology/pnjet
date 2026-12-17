@@ -79,7 +79,7 @@ fn indexed_matches_reference_all_depths() {
         let trns: Vec<u8> = (0..n.min(9)).map(|i| (i * 20) as u8).collect();
 
         // Without tRNS: RGB output.
-        let img = decode_png_image(&build_png(w, h, depth, 3, Some(&pal), None, &rows)).unwrap();
+        let img = decode(&build_png(w, h, depth, 3, Some(&pal), None, &rows)).unwrap();
         assert_eq!(img.color_type(), ColorType::Rgb);
         let want: Vec<u8> = idx
             .iter()
@@ -89,8 +89,7 @@ fn indexed_matches_reference_all_depths() {
         assert_eq!(img.pixels(), &want[..], "depth {depth} rgb");
 
         // With a short tRNS: entries past it are opaque.
-        let img =
-            decode_png_image(&build_png(w, h, depth, 3, Some(&pal), Some(&trns), &rows)).unwrap();
+        let img = decode(&build_png(w, h, depth, 3, Some(&pal), Some(&trns), &rows)).unwrap();
         assert_eq!(img.color_type(), ColorType::Rgba);
         let want: Vec<u8> = idx
             .iter()
@@ -127,7 +126,7 @@ fn indexed_out_of_range_index_is_rejected() {
             let png = build_png(8, 1, depth, 3, Some(&pal), trns, &rows);
             assert!(
                 matches!(
-                    decode_png_image(&png),
+                    decode(&png),
                     Err(Error::CorruptStream {
                         reason: "palette index out of range"
                     })
@@ -148,7 +147,7 @@ fn gray_alpha_8_matches_reference() {
                 .collect()
         })
         .collect();
-    let img = decode_png_image(&build_png(w, h, 8, 4, None, None, &rows)).unwrap();
+    let img = decode(&build_png(w, h, 8, 4, None, None, &rows)).unwrap();
     assert_eq!(img.color_type(), ColorType::Rgba);
     let want: Vec<u8> = rows
         .iter()

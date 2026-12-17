@@ -10,8 +10,10 @@ mod kani_proofs;
 #[cfg(target_arch = "x86_64")]
 mod simd_intrinsics;
 
-pub use decode::{Decoder, decode, decode_png_image, decode_png_rgba, decode_rgba, dimensions};
-pub use encode::{Encoder, empty_transparent_png};
+pub use decode::{Decoder, decode, decode_rgba, dimensions};
+pub use encode::{
+    Encoder, Format, ImageView, empty_transparent_png, encode, encode_filtered, encode_indexed,
+};
 
 /// Default upper bound (256 MiB) on decoded PNG buffers.
 pub const MAX_DECODED_BYTES: usize = 256 * 1024 * 1024;
@@ -86,16 +88,16 @@ impl BitDepth {
     }
 }
 
-/// Decoded 8-bit interleaved image returned by [`decode_png_image`].
+/// Decoded 8-bit interleaved image returned by [`decode`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecodedImage {
+pub struct Image {
     width: u32,
     height: u32,
     color_type: ColorType,
     pixels: Vec<u8>,
 }
 
-impl DecodedImage {
+impl Image {
     /// Image width in pixels.
     pub fn width(&self) -> u32 {
         self.width
@@ -127,6 +129,31 @@ impl DecodedImage {
         &self.pixels
     }
 
+    /// Return packed RGBA8 pixels, reusing the buffer for RGBA images.
+    /// Use [`decode_rgba`] to decode directly when RGBA is the only output needed.
+    /// Expansion respects [`MAX_DECODED_BYTES`].
+    pub fn into_rgba8(self) -> Result<Vec<u8>, Error> {
+        if self.color_type == ColorType::Rgba {
+            return Ok(self.pixels);
+        }
+        let channels = self.channels() as usize;
+        let count = self.pixels.len() / channels;
+        if count > MAX_DECODED_BYTES / 4 {
+            return Err(Error::LimitExceeded {
+                what: "RGBA output",
+            });
+        }
+        let mut rgba = Vec::with_capacity(count * 4);
+        for pixel in self.pixels.chunks_exact(channels) {
+            match *pixel {
+                [g] => rgba.extend_from_slice(&[g, g, g, 255]),
+                [r, g, b] => rgba.extend_from_slice(&[r, g, b, 255]),
+                _ => unreachable!("compact images are Gray, RGB or RGBA"),
+            }
+        }
+        Ok(rgba)
+    }
+
     /// Consume the image and return its pixel buffer.
     pub fn into_pixels(self) -> Vec<u8> {
         self.pixels
@@ -137,6 +164,8 @@ impl DecodedImage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
+    /// Invalid argument to a PNG convenience function.
+    InvalidInput(&'static str),
     /// Input does not start with the 8-byte PNG signature.
     InvalidSignature,
     /// Input ended before the named structure was complete.
@@ -213,6 +242,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let lossy = |c: &[u8; 4]| String::from_utf8_lossy(c).into_owned();
         match self {
+            Self::InvalidInput(reason) => write!(f, "invalid input: {reason}"),
             Self::InvalidSignature => f.write_str("invalid PNG signature"),
             Self::Truncated { what } => write!(f, "truncated PNG {what}"),
             Self::InvalidHeader { reason } => write!(f, "invalid PNG header: {reason}"),

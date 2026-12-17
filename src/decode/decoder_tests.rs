@@ -28,11 +28,11 @@ fn reuse_across_formats_and_sizes_matches_free_functions() {
     let mut dst = vec![9u8; 7];
     for (i, &(w, h, ct)) in cases.iter().enumerate() {
         let data = png(&mut enc, w, h, ct, i as u8);
-        let expected = decode_png_image(&data).unwrap();
+        let expected = decode(&data).unwrap();
         let got = dec.decode(&data).unwrap();
         assert_eq!(got, expected, "decode case {i}");
 
-        let (ew, eh, erg) = decode_png_rgba(&data).unwrap();
+        let (ew, eh, erg) = decode_rgba(&data).unwrap();
         let dims = dec.decode_rgba_into(&data, &mut dst).unwrap();
         assert_eq!(dims, (ew, eh));
         assert_eq!(dst, erg, "rgba_into case {i}");
@@ -79,11 +79,23 @@ fn with_max_bytes_rejects_and_allows() {
 }
 
 #[test]
-fn root_aliases_match() {
+fn compact_conversion_matches_direct_rgba() {
     let mut enc = Encoder::new();
-    let data = png(&mut enc, 5, 4, ColorType::Rgb, 4);
-    assert_eq!(decode(&data).unwrap(), decode_png_image(&data).unwrap());
-    assert_eq!(decode_rgba(&data).unwrap(), decode_png_rgba(&data).unwrap());
+    for color in [
+        ColorType::Gray,
+        ColorType::Rgb,
+        ColorType::GrayAlpha,
+        ColorType::Rgba,
+    ] {
+        let data = png(&mut enc, 5, 4, color, 4);
+        let image = decode(&data).unwrap();
+        let ptr = image.pixels().as_ptr();
+        let rgba = image.into_rgba8().unwrap();
+        if color == ColorType::Rgba {
+            assert_eq!(ptr, rgba.as_ptr());
+        }
+        assert_eq!(rgba, decode_rgba(&data).unwrap().2);
+    }
 }
 
 #[test]
@@ -104,7 +116,7 @@ fn rgba_expansion_respects_limit() {
         Err(Error::LimitExceeded { .. })
     ));
     assert!(matches!(
-        decode_png_rgba(&hdr),
+        decode_rgba(&hdr),
         Err(Error::LimitExceeded { .. })
     ));
 }
@@ -129,10 +141,10 @@ fn long_axes_roundtrip() {
             let pixels = sample(w, h, ch, 17);
             let data = enc.encode(&pixels, w, h, ct, BitDepth::Eight).unwrap();
             assert_eq!(dimensions(&data).unwrap(), (w, h));
-            let image = decode_png_image(&data).unwrap();
+            let image = decode(&data).unwrap();
             assert_eq!(image.color_type(), ct);
             assert_eq!(image.pixels(), pixels);
-            let (rw, rh, rgba) = decode_png_rgba(&data).unwrap();
+            let (rw, rh, rgba) = decode_rgba(&data).unwrap();
             assert_eq!((rw, rh), (w, h));
             let expected = pixels.chunks_exact(ch).flat_map(|p| match *p {
                 [g] => [g, g, g, 255],

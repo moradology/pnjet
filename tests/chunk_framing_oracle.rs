@@ -12,14 +12,12 @@
 //! cargo test --locked --no-default-features --test chunk_framing_oracle
 //! ```
 
-use pnjet::{BitDepth, ColorType, Encoder, decode_png_image, decode_png_rgba};
+use pnjet::{BitDepth, ColorType, Encoder, decode, decode_rgba};
 
 fn encode_filtered_png(width: u32, height: u32, color: ColorType, filtered: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
     Encoder::new()
-        .encode_prefiltered_into(filtered, width, height, color, BitDepth::Eight, &mut out)
-        .unwrap();
-    out
+        .encode_filtered(filtered, width, height, color, BitDepth::Eight)
+        .unwrap()
 }
 
 const SEED: u64 = 202612130232;
@@ -81,7 +79,7 @@ fn seeded_valid_ancillary_chunks_are_accepted() {
         ColorType::Rgb,
         &[0, 1, 2, 3, 4, 5, 6, 0, 7, 8, 9, 10, 11, 12],
     );
-    let expected = decode_png_image(&base).unwrap();
+    let expected = decode(&base).unwrap();
     let mut rng = SplitMix64(SEED);
     let mut checked = 0usize;
 
@@ -106,7 +104,7 @@ fn seeded_valid_ancillary_chunks_are_accepted() {
         let payload: Vec<u8> = (0..payload_len).map(|_| rng.byte()).collect();
         for &at in &[33usize, base.len() - 12] {
             let png = insert_chunk(&base, at, kind, &payload);
-            let got = decode_png_image(&png)
+            let got = decode(&png)
                 .unwrap_or_else(|e| panic!("valid ancillary {kind:?} at {at} rejected: {e}"));
             assert_eq!(got, expected);
             checked += 1;
@@ -142,7 +140,7 @@ fn seeded_non_alphabetic_chunk_types_are_rejected() {
         for &at in &[33usize, base.len() - 12] {
             let png = insert_chunk(&base, at, kind, b"hi");
             total += 1;
-            if decode_png_image(&png).is_ok() || decode_png_rgba(&png).is_ok() {
+            if decode(&png).is_ok() || decode_rgba(&png).is_ok() {
                 failures.push(format!("targeted bad chunk type {kind:?} at {at} accepted"));
             }
         }
@@ -163,7 +161,7 @@ fn seeded_non_alphabetic_chunk_types_are_rejected() {
         for &at in &[33usize, base.len() - 12] {
             let png = insert_chunk(&base, at, kind, b"x");
             total += 1;
-            if decode_png_image(&png).is_ok() {
+            if decode(&png).is_ok() {
                 failures.push(format!("seeded bad chunk type {kind:?} at {at} accepted"));
             }
         }
@@ -198,7 +196,7 @@ fn nonempty_iend_chunks_are_rejected() {
         let payload: Vec<u8> = (0..len).map(|_| rng.byte()).collect();
         let png = with_iend_payload(&base, &payload);
         total += 1;
-        if decode_png_image(&png).is_ok() || decode_png_rgba(&png).is_ok() {
+        if decode(&png).is_ok() || decode_rgba(&png).is_ok() {
             failures.push(format!("non-empty IEND len={len} accepted"));
         }
     }
@@ -219,7 +217,7 @@ fn seeded_idat_padding_is_ignored_only_in_the_final_chunk() {
         ColorType::Rgb,
         &[0, 1, 2, 3, 4, 5, 6, 0, 7, 8, 9, 10, 11, 12],
     );
-    assert!(decode_png_image(&base).is_ok());
+    assert!(decode(&base).is_ok());
     let idat_start = 33;
     let idat_len =
         u32::from_be_bytes(base[idat_start..idat_start + 4].try_into().unwrap()) as usize;
@@ -240,7 +238,7 @@ fn seeded_idat_padding_is_ignored_only_in_the_final_chunk() {
         single_png.extend_from_slice(&make_chunk(*b"IDAT", &single_payload));
         single_png.extend_from_slice(iend);
         total += 1;
-        if decode_png_image(&single_png).is_err() || decode_png_rgba(&single_png).is_err() {
+        if decode(&single_png).is_err() || decode_rgba(&single_png).is_err() {
             failures.push(format!(
                 "single IDAT with {extra_len} trailing byte(s) rejected"
             ));
@@ -250,7 +248,7 @@ fn seeded_idat_padding_is_ignored_only_in_the_final_chunk() {
         split_png.extend_from_slice(&make_chunk(*b"IDAT", &extra));
         split_png.extend_from_slice(iend);
         total += 1;
-        if decode_png_image(&split_png).is_ok() || decode_png_rgba(&split_png).is_ok() {
+        if decode(&split_png).is_ok() || decode_rgba(&split_png).is_ok() {
             failures.push(format!(
                 "split IDAT with {extra_len} trailing byte(s) accepted"
             ));
@@ -264,7 +262,7 @@ fn seeded_idat_padding_is_ignored_only_in_the_final_chunk() {
     concat_png.extend_from_slice(&make_chunk(*b"IDAT", &doubled));
     concat_png.extend_from_slice(iend);
     total += 1;
-    if decode_png_image(&concat_png).is_err() || decode_png_rgba(&concat_png).is_err() {
+    if decode(&concat_png).is_err() || decode_rgba(&concat_png).is_err() {
         failures.push("concatenated second zlib stream inside IDAT rejected".into());
     }
 
@@ -301,13 +299,13 @@ fn seeded_chunk_lengths_above_31bit_limit_are_rejected() {
         png.extend_from_slice(b"tEXt");
         png.extend_from_slice(&base[33..]);
         total += 1;
-        match decode_png_image(&png) {
+        match decode(&png) {
             Err(e) if e.to_string().contains("31-bit limit") => {}
             other => failures.push(format!(
                 "chunk length {len:#010x}: expected 31-bit limit error, got {other:?}"
             )),
         }
-        match decode_png_rgba(&png) {
+        match decode_rgba(&png) {
             Err(e) if e.to_string().contains("31-bit limit") => {}
             other => failures.push(format!(
                 "rgba chunk length {len:#010x}: expected 31-bit limit error, got {other:?}"
@@ -330,7 +328,7 @@ fn seeded_chunk_lengths_above_31bit_limit_are_rejected() {
     let mut ctrl = base[..33].to_vec();
     ctrl.extend_from_slice(&0x7FFF_FFFFu32.to_be_bytes());
     ctrl.extend_from_slice(b"tEXt");
-    let ctrl_err = decode_png_image(&ctrl).unwrap_err().to_string();
+    let ctrl_err = decode(&ctrl).unwrap_err().to_string();
     assert!(
         ctrl_err.contains("truncated PNG chunk"),
         "expected truncated PNG chunk for 0x7FFF_FFFF control, got: {ctrl_err}"
@@ -350,11 +348,11 @@ fn seeded_chunk_lengths_above_31bit_limit_are_rejected() {
 }
 
 /// Regression oracle for #18: `empty_transparent_png(0)` must not emit an invalid `0x0` PNG
-/// (violating ISO/IEC 15948 §11.2.2 and rejected by `decode_png_image`).
+/// (violating ISO/IEC 15948 §11.2.2 and rejected by `decode`).
 #[test]
 fn empty_transparent_png_zero_must_not_emit_invalid_png_18() {
     assert!(matches!(
         pnjet::empty_transparent_png(0),
-        Err(pnjet::Error::InvalidDimensions { .. })
+        Err(pnjet::Error::InvalidInput(..))
     ));
 }
