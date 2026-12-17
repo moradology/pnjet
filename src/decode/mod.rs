@@ -16,7 +16,7 @@ fn chunk_err(reason: &'static str) -> Error {
 }
 
 const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
-const MAX_PNG_DIM: u32 = 16_384;
+const MAX_PNG_DIM: u32 = i32::MAX as u32;
 
 const ADAM7_X0: [u32; 7] = [0, 4, 0, 2, 0, 1, 0];
 const ADAM7_Y0: [u32; 7] = [0, 0, 4, 0, 2, 0, 1];
@@ -519,20 +519,30 @@ fn validate_ihdr(data: &[u8], max_bytes: usize) -> Result<Ihdr, Error> {
     })
 }
 
-/// Upper bound on the filtered scanline buffer for an image whose decoded
-/// output fits in [`MAX_DECODED_BYTES`].
-///
-/// Raw samples are at most twice the size of the decoded output (16-bit
-/// samples are narrowed to 8 bits), plus one filter byte per row. Interlaced
-/// images add per-pass filter bytes, bounded by 7 per row.
-fn max_filtered_bytes(height: u32) -> Option<usize> {
-    MAX_DECODED_BYTES
-        .checked_mul(2)?
-        .checked_add((height as usize).checked_mul(7)?)
+// Each nonempty pass row has at least one pixel. Even with Adam7, each
+// pixel occurs once and costs at most twice its output bytes (16-bit
+// samples) plus one filter byte. Packed samples need at most one byte each.
+const MAX_FILTERED_BYTES: usize = 3 * MAX_DECODED_BYTES;
+
+fn max_idat_bytes(filtered: usize, ihdr: &Ihdr) -> usize {
+    // Allow a stored block and a sync flush per scanline, in addition to
+    // deflate expansion and fixed framing slack. Adam7 has at most seven
+    // pass rows per image row. Keep an absolute ceiling on IDAT collection.
+    let rows = (ihdr.height as usize).saturating_mul(if ihdr.interlace == 0 { 1 } else { 7 });
+    filtered
+        .saturating_add(filtered / 8)
+        .saturating_add(rows.saturating_mul(12))
+        .saturating_add(1024)
+        .min(MAX_FILTERED_BYTES)
 }
 
-/// Exact size of the inflated (filtered) IDAT data implied by the header,
-/// rejected if it exceeds [`max_filtered_bytes`].
+// The bit count can exceed usize on 32-bit targets even for a valid row.
+// IHDR validation bounds width by MAX_DECODED_BYTES and bpp by 64.
+fn scanline_bytes(width: usize, bpp_bits: usize) -> usize {
+    (width as u64 * bpp_bits as u64).div_ceil(8) as usize
+}
+
+/// Exact size of the inflated (filtered) IDAT data implied by the header.
 fn expected_filtered_bytes(ihdr: &Ihdr) -> Result<usize, Error> {
     let bpp_bits = ihdr.bits_per_pixel();
     if ihdr.interlace == 0 {
@@ -552,7 +562,7 @@ fn expected_filtered_bytes(ihdr: &Ihdr) -> Result<usize, Error> {
         }
         sum
     }
-    .filter(|&b| b > 0 && max_filtered_bytes(ihdr.height).is_some_and(|m| b <= m))
+    .filter(|&b| b > 0 && b <= MAX_FILTERED_BYTES)
     .ok_or(Error::LimitExceeded {
         what: "filtered scanline buffer",
     })
@@ -562,7 +572,7 @@ fn pass_filtered_bytes(pw: u32, ph: u32, bpp_bits: usize) -> Option<usize> {
     if pw == 0 || ph == 0 {
         return Some(0);
     }
-    let row_bytes = (pw as usize).checked_mul(bpp_bits)?.div_ceil(8);
+    let row_bytes = scanline_bytes(pw as usize, bpp_bits);
     (ph as usize).checked_mul(row_bytes.checked_add(1)?)
 }
 
@@ -687,11 +697,8 @@ fn decode_core(
 ) -> Result<(u32, u32, ColorType, Vec<u8>), Error> {
     let max_bytes = max_bytes.min(MAX_DECODED_BYTES);
     let ihdr = read_ihdr_limited(src, max_bytes)?;
-    // Compressed IDAT may legitimately exceed the decoded size on tiny images
-    // (zlib framing, stored blocks), so bound it by the expected inflated size
-    // plus slack rather than by `max_bytes`.
-    let f = expected_filtered_bytes(&ihdr)?;
-    let max_idat = f.saturating_add(f / 8).saturating_add(1024);
+    let expected_filtered = expected_filtered_bytes(&ihdr)?;
+    let max_idat = max_idat_bytes(expected_filtered, &ihdr);
     let mut chunks = src.get(33..).ok_or(Error::Truncated { what: "IHDR CRC" })?;
 
     enum IdatState<'a> {
@@ -813,8 +820,28 @@ fn decode_core(
     if ihdr.color_type == 3 && palette.is_none() {
         return Err(chunk_err("indexed PNG missing PLTE chunk"));
     }
+    let has_trns = trns.as_ref().is_some_and(|t| match ihdr.color_type {
+        3 => t.iter().any(|&a| a < 255),
+        // Chunk parsing only keeps an exact-length gray (2) or RGB (6) key.
+        _ => true,
+    });
+    let out_color = match ihdr.color_type {
+        0 if !has_trns => ColorType::Gray,
+        2 | 3 if !has_trns => ColorType::Rgb,
+        _ => ColorType::Rgba,
+    };
+    let w = ihdr.width as usize;
+    let h = ihdr.height as usize;
+    let ch = out_color.channels() as usize;
+    let out_len = w
+        .checked_mul(h)
+        .and_then(|px| px.checked_mul(ch))
+        .filter(|&b| b <= max_bytes)
+        .ok_or(Error::LimitExceeded {
+            what: "decoded output",
+        })?;
+
     let bpp_bits = ihdr.bits_per_pixel();
-    let expected_filtered = expected_filtered_bytes(&ihdr)?;
 
     // `max_bytes` was already enforced against the header, so the inflate cap
     // here is the exact filtered size: more data than the header implies is a
@@ -840,26 +867,6 @@ fn decode_core(
         });
     }
 
-    let has_trns = trns.as_ref().is_some_and(|t| match ihdr.color_type {
-        3 => t.iter().any(|&a| a < 255),
-        // Chunk parsing only keeps an exact-length gray (2) or RGB (6) key.
-        _ => true,
-    });
-    let out_color = match ihdr.color_type {
-        0 if !has_trns => ColorType::Gray,
-        2 | 3 if !has_trns => ColorType::Rgb,
-        _ => ColorType::Rgba,
-    };
-    let w = ihdr.width as usize;
-    let h = ihdr.height as usize;
-    let ch = out_color.channels() as usize;
-    let out_len = w
-        .checked_mul(h)
-        .and_then(|px| px.checked_mul(ch))
-        .filter(|&b| b <= max_bytes)
-        .ok_or(Error::LimitExceeded {
-            what: "decoded output",
-        })?;
     pixels.clear();
     pixels.resize(out_len, 0);
     let filter_bpp = ihdr.filter_bpp();
@@ -1021,7 +1028,7 @@ fn decode_core(
 
     let mut fpos = 0usize;
     if ihdr.interlace == 0 {
-        let row_bytes = (w * bpp_bits).div_ceil(8);
+        let row_bytes = scanline_bytes(w, bpp_bits);
         let stride = 1 + row_bytes;
         for y in 0..h {
             let cur_start = fpos + 1;
@@ -1077,7 +1084,7 @@ fn decode_core(
             }
             let pw = (w - x0).div_ceil(xstep);
             let ph = (h - y0).div_ceil(ystep);
-            let row_bytes = (pw * bpp_bits).div_ceil(8);
+            let row_bytes = scanline_bytes(pw, bpp_bits);
             let stride = 1 + row_bytes;
             for py in 0..ph {
                 let cur_start = fpos + 1;
@@ -1330,6 +1337,18 @@ mod filtered_limit_tests {
 
     #[test]
     fn filtered_bound_matches_worst_case() {
-        assert_eq!(max_filtered_bytes(10), Some(2 * MAX_DECODED_BYTES + 70));
+        let n = MAX_DECODED_BYTES as u32;
+        for interlace in [0, 1] {
+            let tall = ihdr(1, n, 16, 0, interlace);
+            let size = expected_filtered_bytes(&tall).unwrap();
+            assert_eq!(size, 3 * MAX_DECODED_BYTES);
+            assert!(max_idat_bytes(size, &tall) < 1 << 30);
+            let wide = ihdr(n, 1, 16, 0, interlace);
+            let filters = if interlace == 0 { 1 } else { 4 };
+            assert_eq!(
+                expected_filtered_bytes(&wide).unwrap(),
+                2 * MAX_DECODED_BYTES + filters
+            );
+        }
     }
 }
