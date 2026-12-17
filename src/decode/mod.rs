@@ -4,6 +4,9 @@
 //! (both non-interlaced and Adam7 interlaced), enforcing `MAX_DECODED_BYTES` before
 //! allocating scanline or pixel buffers.
 
+#[cfg(all(kani, target_arch = "x86_64"))]
+mod kani_proofs;
+
 #[cfg(target_arch = "x86_64")]
 use crate::simd_intrinsics::__m128i;
 use std::borrow::Cow;

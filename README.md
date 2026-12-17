@@ -93,9 +93,13 @@ uv run --no-project --python 3.12 oracle/check.py
 
 ### Kani proves
 
-On x86_64, five [Kani harnesses](src/kani_proofs.rs) check the Rust row
+On x86_64, [kernel](src/kani_proofs.rs) and [decoder](src/decode/kani_proofs.rs) harnesses check the Rust row
 kernels against scalar results for every byte value within these bounds:
 
+- **Predictors** cover all byte triples for signed Paeth distances, RFC
+  tie-breaking and Average rounding and wrapping.
+- **Scanline dispatch** reconstructs three pixels at 1–4 bytes per pixel
+  for Sub, Up, Average and Paeth on both first and subsequent rows.
 - **SSE2 Paeth** reconstructs one- and two-pixel RGB and RGBA rows byte for
   byte. The second pixel covers arbitrary left, above and upper-left values,
   including ties.
@@ -103,8 +107,8 @@ kernels against scalar results for every byte value within these bounds:
   exactly, including wrapping addition.
 - **AVX2 Sub** stays within the input and output slices, matches the scalar
   filter and leaves the output suffix untouched for 1–4 bytes per pixel.
-  Row lengths are 0–4, 16–20 and 32–36 bytes, covering up to two full
-  vector blocks and up to four tail bytes.
+  Row lengths are 0–4, 16–20, 31 and 32–36 bytes, covering up to two full
+  vector blocks and a maximum tail of 15 bytes.
 
 Run `cargo kani --output-format terse -j 2` with Kani 0.68.0. Under
 `cfg(kani)`, [Rust models](src/simd_intrinsics.rs) supply the lane operations
