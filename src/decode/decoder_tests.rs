@@ -144,3 +144,27 @@ fn long_axes_roundtrip() {
         }
     }
 }
+
+#[test]
+fn rgba_budget_checked_before_inflate_when_compact_fits() {
+    for ct in [ColorType::Gray, ColorType::Rgb] {
+        let data = png(&mut Encoder::new(), 10, 10, ct, 7);
+        let mut dec = Decoder::new().with_max_bytes(399);
+        let mut dst = vec![1; 400];
+        assert!(matches!(
+            dec.decode_rgba_into(&data, &mut dst),
+            Err(Error::LimitExceeded {
+                what: "RGBA output"
+            })
+        ));
+        assert!(dst.is_empty());
+        assert_eq!(dec.filtered.capacity(), 0);
+        assert_eq!(dec.decode(&data).unwrap().color_type(), ct);
+        assert_eq!(
+            dec.with_max_bytes(400)
+                .decode_rgba_into(&data, &mut dst)
+                .unwrap(),
+            (10, 10)
+        );
+    }
+}
