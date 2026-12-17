@@ -36,6 +36,7 @@ assert_eq!(decode(&png)?.pixels(), rgba);
   indices via `encode_indexed` with RGB triples and optional alpha values.
   Use `encode_filtered` for non-indexed PNG scanlines with a filter byte
   per row, including packed grayscale and big-endian 16-bit samples.
+  Use `encode_indexed_filtered` for prefiltered 8-bit palette indices.
   A reusable `Encoder` also accepts plain 16-bit samples and retains its
   Sub-filter scratch across calls, including on wasm32. Each PNG owns its
   output buffer. Images must fit the decoder's compact output limit.
@@ -43,7 +44,7 @@ assert_eq!(decode(&png)?.pixels(), rgba);
   dimensions, chunk, CRC, limit, deflate, buffer length, palette, …).
 - **`empty_transparent_png`** returns a fully transparent `size`×`size` RGBA
   PNG. Sizes 256 and 512 are cached after first use. It returns
-  `Error::InvalidInput` if `size == 0`.
+  `Error::InvalidDimensions` if `size == 0`.
 - **`dimensions`** reads width and height from the first 29 bytes of a PNG.
 
 ## Backends and targets

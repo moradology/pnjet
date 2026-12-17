@@ -40,14 +40,20 @@ fn main() {
             if depth != BitDepth::Eight {
                 continue;
             }
-            encoder
+            let palette = fs::read(path("plte")).unwrap();
+            let alpha = fs::read(path("trns")).unwrap();
+            let sub = encoder
                 .encode_indexed(
                     &fs::read(path("samples")).unwrap(),
                     w,
                     h,
-                    &fs::read(path("plte")).unwrap(),
-                    Some(&fs::read(path("trns")).unwrap()),
+                    &palette,
+                    Some(&alpha),
                 )
+                .unwrap();
+            fs::write(path("sub"), sub).unwrap();
+            encoder
+                .encode_indexed_filtered(&filtered, w, h, &palette, Some(&alpha))
                 .unwrap()
         } else {
             encoder

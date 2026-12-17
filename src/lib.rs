@@ -13,6 +13,7 @@ mod simd_intrinsics;
 pub use decode::{Decoder, decode, decode_rgba, dimensions};
 pub use encode::{
     Encoder, Format, ImageView, empty_transparent_png, encode, encode_filtered, encode_indexed,
+    encode_indexed_filtered,
 };
 
 /// Default upper bound (256 MiB) on decoded PNG buffers.
@@ -88,7 +89,7 @@ impl BitDepth {
     }
 }
 
-/// Decoded 8-bit interleaved image returned by [`decode`].
+/// Decoded 8-bit interleaved image returned by [`decode()`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
     width: u32,
@@ -164,8 +165,6 @@ impl Image {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
-    /// Invalid argument to a PNG convenience function.
-    InvalidInput(&'static str),
     /// Input does not start with the 8-byte PNG signature.
     InvalidSignature,
     /// Input ended before the named structure was complete.
@@ -242,7 +241,6 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let lossy = |c: &[u8; 4]| String::from_utf8_lossy(c).into_owned();
         match self {
-            Self::InvalidInput(reason) => write!(f, "invalid input: {reason}"),
             Self::InvalidSignature => f.write_str("invalid PNG signature"),
             Self::Truncated { what } => write!(f, "truncated PNG {what}"),
             Self::InvalidHeader { reason } => write!(f, "invalid PNG header: {reason}"),

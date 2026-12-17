@@ -353,6 +353,9 @@ fn seeded_chunk_lengths_above_31bit_limit_are_rejected() {
 fn empty_transparent_png_zero_must_not_emit_invalid_png_18() {
     assert!(matches!(
         pnjet::empty_transparent_png(0),
-        Err(pnjet::Error::InvalidInput(..))
+        Err(pnjet::Error::InvalidDimensions {
+            width: 0,
+            height: 0
+        })
     ));
 }

@@ -632,6 +632,24 @@ fn check_len(expected: usize, actual: usize) -> Result<(), Error> {
     }
 }
 
+/// Return palette size, row bytes and filtered length for 8-bit indices.
+fn indexed_layout(
+    width: u32,
+    height: u32,
+    palette: &[u8],
+    trns: Option<&[u8]>,
+) -> Result<(usize, usize, usize), Error> {
+    let entries = check_palette(palette, trns)?;
+    let (_, row_bytes, filtered_len) = layout(
+        width,
+        height,
+        ColorType::Indexed,
+        BitDepth::Eight,
+        trns.is_some_and(|alpha| alpha.iter().any(|&a| a < 255)),
+    )?;
+    Ok((entries, row_bytes, filtered_len))
+}
+
 /// Validate a `PLTE` payload (`3 * n` bytes, `1 <= n <= 256`) and optional `tRNS`; return `n`.
 fn check_palette(palette: &[u8], trns: Option<&[u8]>) -> Result<usize, Error> {
     if palette.is_empty() || !palette.len().is_multiple_of(3) || palette.len() > 768 {
@@ -737,6 +755,17 @@ pub fn encode_indexed(
     Encoder::new().encode_indexed(indices, width, height, palette, trns)
 }
 
+/// Encode filtered 8-bit index rows. See [`Encoder::encode_indexed_filtered`].
+pub fn encode_indexed_filtered(
+    filtered: &[u8],
+    width: u32,
+    height: u32,
+    palette: &[u8],
+    trns: Option<&[u8]>,
+) -> Result<Vec<u8>, Error> {
+    Encoder::new().encode_indexed_filtered(filtered, width, height, palette, trns)
+}
+
 /// Reusable PNG encoder for repeated calls and 16-bit samples.
 ///
 /// Sub-filters plain pixels with SIMD where available. The encoder retains
@@ -770,6 +799,7 @@ impl Encoder {
     }
 
     /// Encode tightly packed row-major pixels.
+    ///
     /// Supports [`ColorType::Gray`], [`ColorType::Rgb`], [`ColorType::GrayAlpha`]
     /// and [`ColorType::Rgba`] at [`BitDepth::Eight`] or [`BitDepth::Sixteen`]
     /// (big-endian samples). Use [`Encoder::encode_indexed`] for palettes.
@@ -821,14 +851,7 @@ impl Encoder {
         trns: Option<&[u8]>,
     ) -> Result<Vec<u8>, Error> {
         let mut out = Vec::new();
-        let entries = check_palette(palette, trns)?;
-        let (bpp, row_bytes, filtered_len) = layout(
-            width,
-            height,
-            ColorType::Indexed,
-            BitDepth::Eight,
-            trns.is_some_and(|alpha| alpha.iter().any(|&a| a < 255)),
-        )?;
+        let (entries, row_bytes, filtered_len) = indexed_layout(width, height, palette, trns)?;
         // `filtered_len = (row_bytes + 1) * height >= height` (checked in `layout`).
         check_len(filtered_len - height as usize, indices.len())?;
         if indices.iter().any(|&i| i as usize >= entries) {
@@ -836,7 +859,7 @@ impl Encoder {
                 reason: "pixel index outside the palette",
             });
         }
-        self.filter_rows(indices, row_bytes, filtered_len, bpp)?;
+        self.filter_rows(indices, row_bytes, filtered_len, 1)?;
         let ihdr = build_ihdr(width, height, 8, ColorType::Indexed.png_code());
         write_png(
             &mut self.deflater,
@@ -848,11 +871,45 @@ impl Encoder {
         Ok(out)
     }
 
+    /// Compress PNG-filtered 8-bit indices with RGB triples and optional alpha.
+    ///
+    /// Each row starts with a filter byte followed by `width` bytes. The caller
+    /// must ensure reconstructed indices fit the palette. This method passes
+    /// the filtered bytes directly to the compressor without unfiltering them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Encoder::encode_indexed`] for dimensions, size limits and palette
+    /// structure. Returns [`Error::InvalidBufferLength`] unless the length is
+    /// `(width + 1) * height`, or [`Error::InvalidFilterType`] for filters above 4.
+    pub fn encode_indexed_filtered(
+        &mut self,
+        filtered: &[u8],
+        width: u32,
+        height: u32,
+        palette: &[u8],
+        trns: Option<&[u8]>,
+    ) -> Result<Vec<u8>, Error> {
+        let mut out = Vec::new();
+        let (_, row_bytes, filtered_len) = indexed_layout(width, height, palette, trns)?;
+        check_len(filtered_len, filtered.len())?;
+        check_filter_bytes(filtered, row_bytes)?;
+        let ihdr = build_ihdr(width, height, 8, ColorType::Indexed.png_code());
+        write_png(
+            &mut self.deflater,
+            &ihdr,
+            Some((palette, trns)),
+            filtered,
+            &mut out,
+        );
+        Ok(out)
+    }
+
     /// Compress scanlines that are already PNG-filtered (each row prefixed
     /// with its filter type byte, `0..=4`).
     ///
     /// For callers that choose their own filters. Non-indexed formats only;
-    /// see [`Encoder::encode_indexed`].
+    /// see [`Encoder::encode_indexed_filtered`].
     ///
     /// # Errors
     ///
@@ -934,14 +991,17 @@ fn write_png(
 ///
 /// # Errors
 ///
-/// [`Error::InvalidInput`] if `size == 0` (ISO/IEC 15948 §11.2.2 forbids
+/// [`Error::InvalidDimensions`] if `size == 0` (ISO/IEC 15948 §11.2.2 forbids
 /// zero-dimension images). [`Error::LimitExceeded`] if the raw `size`×`size`
 /// RGBA8 buffer would exceed [`MAX_DECODED_BYTES`](crate::MAX_DECODED_BYTES) or
 /// overflow `usize`; no allocation happens before this check.
 pub fn empty_transparent_png(size: u32) -> Result<Vec<u8>, Error> {
     let build = |dim: u32| -> Result<Vec<u8>, Error> {
         if dim == 0 {
-            return Err(Error::InvalidInput("size must be nonzero"));
+            return Err(Error::InvalidDimensions {
+                width: dim,
+                height: dim,
+            });
         }
         let d = dim as usize;
         let raw_len = d
@@ -1162,7 +1222,10 @@ mod filter_sub_tests {
     fn empty_transparent_png_rejects_zero_size() {
         assert_eq!(
             empty_transparent_png(0),
-            Err(Error::InvalidInput("size must be nonzero"))
+            Err(Error::InvalidDimensions {
+                width: 0,
+                height: 0
+            })
         );
     }
 
@@ -1361,6 +1424,31 @@ mod encoder_tests {
         ));
     }
 
+    #[test]
+    fn indexed_filtered_roundtrip_and_validation() {
+        let palette = [0, 0, 0, 255, 0, 0];
+        // Each row reconstructs to [1, 0]. Sub's 255 is a delta.
+        let rows = [0, 1, 0, 1, 1, 255, 2, 0, 0, 3, 1, 0, 4, 0, 0];
+        let png = encode_indexed_filtered(&rows, 2, 5, &palette, Some(&[0])).unwrap();
+        assert_eq!(
+            decode(&png).unwrap().pixels(),
+            [255, 0, 0, 255, 0, 0, 0, 0].repeat(5)
+        );
+        let mut enc = Encoder::new();
+        assert_eq!(
+            enc.encode_indexed_filtered(&[0, 1, 5, 0], 1, 2, &palette, None),
+            Err(Error::InvalidFilterType(5))
+        );
+        assert!(matches!(
+            enc.encode_indexed_filtered(&[0, 1], 1, 1, &palette, Some(&[0; 3])),
+            Err(Error::InvalidPalette { .. })
+        ));
+        assert!(matches!(
+            enc.encode_indexed_filtered(&[0, 1], 1, 1, &palette[..4], None),
+            Err(Error::InvalidPalette { .. })
+        ));
+    }
+
     /// Chunk types of a well-framed PNG, in order.
     fn chunk_types(png: &[u8]) -> Vec<[u8; 4]> {
         let mut types = Vec::new();
@@ -1448,6 +1536,7 @@ mod encoder_tests {
                 ImageView::rgba8(&[], w, h).encode(),
                 encode_filtered(&[], w, h, Gray, Eight),
                 encode_indexed(&[], w, h, &[0; 3], None),
+                encode_indexed_filtered(&[], w, h, &[0; 3], None),
             ] {
                 assert_eq!(
                     result,
@@ -1462,6 +1551,7 @@ mod encoder_tests {
             for result in [
                 encode(&vec![0; n], 2, 1, Format::Gray8),
                 encode_indexed(&vec![0; n], 2, 1, &[0; 3], None),
+                encode_indexed_filtered(&vec![0; n], 1, 1, &[0; 3], None),
                 encode_filtered(&vec![0; n], 1, 1, Gray, Eight),
             ] {
                 assert_eq!(
@@ -1483,6 +1573,7 @@ mod encoder_tests {
                 BitDepth::Sixteen,
             ),
             encode_indexed(&[], 70_000_000, 1, &[0; 3], Some(&[0])),
+            encode_indexed_filtered(&[], 70_000_000, 1, &[0; 3], Some(&[0])),
         ] {
             assert!(matches!(result, Err(Error::LimitExceeded { .. })));
         }

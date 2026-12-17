@@ -191,6 +191,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if ct != 3 or bits == 8:
             expected.append((base.with_suffix(".out"), pixels))
         if ct == 3 and bits == 8:
+            expected.append((base.with_suffix(".sub"), pixels))
             # packed() emits unfiltered index rows. Drop each filter byte.
             rows = np.frombuffer(scan, dtype="u1").reshape(height, width + 1)
             assert not rows[:, 0].any()
