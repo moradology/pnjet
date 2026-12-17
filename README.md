@@ -30,7 +30,8 @@ encoder.encode_into(&[0, 128, 255], 3, 1, ColorType::Gray, BitDepth::Eight, &mut
 
 - **Decoder scope.** Every standard color type and bit depth (1/2/4/8/16-bit
   Gray, RGB, Indexed, GrayAlpha, RGBA; non-interlaced and Adam7). Chunk CRCs and
-  framing are checked, and decoded size is capped at 256 MiB
+  framing are checked. Each axis must be in the PNG range 1 through 2³¹ − 1,
+  and decoded output is capped at 256 MiB
   (`MAX_DECODED_BYTES`).
 - **Encoder.** A reusable `Encoder` Sub-filters rows with SIMD and keeps its
   scratch and compressor state between images.

@@ -252,3 +252,87 @@ fn excess_inflated_idat_is_corrupt_stream_not_limit_exceeded() {
             .is_ok()
     );
 }
+
+#[test]
+fn sync_flush_after_every_gray_scanline() {
+    for h in [180u32, 4096] {
+        let pixels: Vec<_> = (0..h).map(|y| y as u8).collect();
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        for &gray in &pixels {
+            enc.write_all(&[0, gray]).unwrap();
+            enc.flush().unwrap();
+        }
+        let idat = enc.finish().unwrap();
+        let f = 2 * pixels.len();
+        assert!(idat.len() > f + f / 8 + 1024);
+        let png = build_png(1, h, 8, 0, false, &[], &idat);
+        assert_eq!(decode_png_image(&png).unwrap().pixels(), pixels);
+        let mut tight = Decoder::new().with_max_bytes(pixels.len() - 1);
+        assert!(matches!(
+            tight.decode(&png),
+            Err(Error::LimitExceeded {
+                what: "decoded output"
+            })
+        ));
+    }
+}
+
+#[test]
+fn long_axes_packed_adam7() {
+    for (w, h) in [(40001, 3), (3, 20001)] {
+        let samples: Vec<_> = (0..w * h).map(|i| (i % 4) as u16).collect();
+        let rows = filtered_scanlines(w, h, 1, 2, true, &samples);
+        let png = build_png(w, h, 2, 0, true, &[], &zlib(&rows));
+        let img = decode_png_image(&png).unwrap();
+        assert!(
+            img.pixels()
+                .iter()
+                .copied()
+                .eq(samples.iter().map(|&v| v as u8 * 85))
+        );
+    }
+}
+
+#[test]
+fn compressed_limit_counts_all_idats() {
+    // Insert empty non-final stored blocks before a valid first deflate block.
+    let mut stream = zlib(&[0, 42]);
+    stream.splice(2..2, [0, 0, 0, 255, 255].repeat(400));
+    for split in [0, 1000] {
+        let first = chunk(b"IDAT", &stream[..split]);
+        let chunks = if split == 0 {
+            &[][..]
+        } else {
+            std::slice::from_ref(&first)
+        };
+        let png = build_png(1, 1, 8, 0, false, chunks, &stream[split..]);
+        assert!(matches!(
+            decode_png_image(&png),
+            Err(Error::LimitExceeded {
+                what: "compressed IDAT"
+            })
+        ));
+    }
+}
+
+#[test]
+fn transparency_expansion_checks_budget_before_inflate() {
+    // Gray fits exactly, but tRNS requires RGBA. An invalid stream would
+    // produce a different error if inflation ran first.
+    let png = build_png(
+        40000,
+        1,
+        8,
+        0,
+        false,
+        &[chunk(b"tRNS", &[0, 42])],
+        &[0xff; 4],
+    );
+    let mut dec = Decoder::new().with_max_bytes(40000);
+    assert!(matches!(
+        dec.decode(&png),
+        Err(Error::LimitExceeded {
+            what: "decoded output"
+        })
+    ));
+}

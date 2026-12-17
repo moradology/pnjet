@@ -119,3 +119,28 @@ fn tiny_rgba_accepted_at_exact_limit() {
     assert_eq!(dec.decode_rgba_into(&data, &mut dst).unwrap(), (1, 1));
     assert_eq!(dst.len(), 4);
 }
+
+#[test]
+fn long_axes_roundtrip() {
+    let mut enc = Encoder::new();
+    for (w, h) in [(16385, 1), (1, 16385), (40000, 1), (3, 70000)] {
+        for ct in [ColorType::Gray, ColorType::Rgb, ColorType::Rgba] {
+            let ch = ct.channels() as usize;
+            let pixels = sample(w, h, ch, 17);
+            let data = enc.encode(&pixels, w, h, ct, BitDepth::Eight).unwrap();
+            assert_eq!(dimensions(&data).unwrap(), (w, h));
+            let image = decode_png_image(&data).unwrap();
+            assert_eq!(image.color_type(), ct);
+            assert_eq!(image.pixels(), pixels);
+            let (rw, rh, rgba) = decode_png_rgba(&data).unwrap();
+            assert_eq!((rw, rh), (w, h));
+            let expected = pixels.chunks_exact(ch).flat_map(|p| match *p {
+                [g] => [g, g, g, 255],
+                [r, g, b] => [r, g, b, 255],
+                [r, g, b, a] => [r, g, b, a],
+                _ => unreachable!(),
+            });
+            assert!(rgba.into_iter().eq(expected));
+        }
+    }
+}

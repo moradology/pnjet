@@ -516,3 +516,24 @@ fn valid_plte_and_trns_still_decode_to_the_right_pixels() {
         (ColorType::Rgba, vec![10, 20, 30, 255])
     );
 }
+
+#[test]
+fn dimension_and_output_limits_are_distinct() {
+    let max = i32::MAX as u32;
+    for n in [0, max + 1, u32::MAX] {
+        for (w, h) in [(n, 1), (1, n)] {
+            assert!(matches!(
+                decode_png_image(&ihdr_prefix(w, h, 1, 0)),
+                Err(Error::InvalidDimensions { .. })
+            ));
+        }
+    }
+    for (w, h) in [(max, 1), (1, max), (max, max), (65536, 65536)] {
+        assert!(matches!(
+            decode_png_image(&ihdr_prefix(w, h, 1, 0)),
+            Err(Error::LimitExceeded {
+                what: "decoded output"
+            })
+        ));
+    }
+}
