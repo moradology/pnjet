@@ -6,11 +6,9 @@ fn encode_filtered_png(width: u32, height: u32, color_type: u8, filtered: &[u8])
         0 => ColorType::Gray,
         _ => unreachable!(),
     };
-    let mut out = Vec::new();
     Encoder::new()
-        .encode_prefiltered_into(filtered, width, height, color, BitDepth::Eight, &mut out)
-        .unwrap();
-    out
+        .encode_filtered(filtered, width, height, color, BitDepth::Eight)
+        .unwrap()
 }
 
 #[test]
@@ -21,7 +19,7 @@ fn dimensions_checks_framing_and_accepts_a_header_prefix() {
     }
     for n in 29..=33 {
         assert_eq!(dimensions(&png[..n]).unwrap(), (2, 1));
-        assert!(decode_png_image(&png[..n]).is_err());
+        assert!(decode(&png[..n]).is_err());
     }
     for i in [0, 7, 11, 12, 15] {
         let mut bad = png[..29].to_vec();
@@ -31,7 +29,7 @@ fn dimensions_checks_framing_and_accepts_a_header_prefix() {
     let mut bad = png.to_vec();
     bad[32] ^= 1;
     assert!(dimensions(&bad).is_err());
-    assert!(decode_png_image(&bad).is_err());
+    assert!(decode(&bad).is_err());
 }
 
 #[test]
@@ -47,18 +45,10 @@ fn only_unknown_ancillary_chunks_can_be_skipped() {
     };
     // Immediately after IHDR and immediately before the 12-byte IEND.
     for at in [33, png.len() - 12] {
-        assert_eq!(
-            decode_png_image(&insert(at, b"aBCD")).unwrap().pixels(),
-            [42]
-        );
+        assert_eq!(decode(&insert(at, b"aBCD")).unwrap().pixels(), [42]);
         let bad = insert(at, b"ABCD");
-        assert!(
-            decode_png_image(&bad)
-                .unwrap_err()
-                .to_string()
-                .contains("ABCD")
-        );
-        assert!(decode_png_rgba(&bad).is_err());
+        assert!(decode(&bad).unwrap_err().to_string().contains("ABCD"));
+        assert!(decode_rgba(&bad).is_err());
     }
 }
 
@@ -71,7 +61,7 @@ fn rejects_non_alphabetic_chunk_types_and_nonempty_iend() {
         data.extend_from_slice(bad_kind);
         data.extend_from_slice(&crc32fast::hash(bad_kind).to_be_bytes());
         data.extend_from_slice(&png[33..]);
-        assert!(decode_png_image(&data).is_err());
+        assert!(decode(&data).is_err());
     }
 
     let mut bad_iend = png[..png.len() - 12].to_vec();
@@ -79,7 +69,7 @@ fn rejects_non_alphabetic_chunk_types_and_nonempty_iend() {
     bad_iend.extend_from_slice(b"IEND");
     bad_iend.extend_from_slice(b"ABCD");
     bad_iend.extend_from_slice(&crc32fast::hash(b"IENDABCD").to_be_bytes());
-    assert!(decode_png_image(&bad_iend).is_err());
+    assert!(decode(&bad_iend).is_err());
 }
 
 #[test]
@@ -109,12 +99,12 @@ fn allows_unused_bytes_only_in_final_idat() {
     single_idat_trailing.extend_from_slice(&make_chunk(b"IDAT", &extended));
     single_idat_trailing.extend_from_slice(iend);
     assert_eq!(
-        decode_png_image(&single_idat_trailing).unwrap(),
-        decode_png_image(&png).unwrap()
+        decode(&single_idat_trailing).unwrap(),
+        decode(&png).unwrap()
     );
     assert_eq!(
-        decode_png_rgba(&single_idat_trailing).unwrap(),
-        decode_png_rgba(&png).unwrap()
+        decode_rgba(&single_idat_trailing).unwrap(),
+        decode_rgba(&png).unwrap()
     );
 
     // The trailer can straddle chunks, with padding after its final byte.
@@ -122,16 +112,13 @@ fn allows_unused_bytes_only_in_final_idat() {
     split.extend_from_slice(&make_chunk(b"IDAT", &extended[..idat_len - 1]));
     split.extend_from_slice(&make_chunk(b"IDAT", &extended[idat_len - 1..]));
     split.extend_from_slice(iend);
-    assert_eq!(
-        decode_png_image(&split).unwrap(),
-        decode_png_image(&png).unwrap()
-    );
+    assert_eq!(decode(&split).unwrap(), decode(&png).unwrap());
 
     // 2. Second IDAT chunk carrying trailing bytes after a complete first IDAT zlib stream.
     let mut split_idat_trailing = png[..png.len() - 12].to_vec();
     split_idat_trailing.extend_from_slice(&make_chunk(b"IDAT", &[0x00, 0x01]));
     split_idat_trailing.extend_from_slice(iend);
-    let err = decode_png_image(&split_idat_trailing).unwrap_err();
+    let err = decode(&split_idat_trailing).unwrap_err();
     assert!(err.to_string().contains("trailing"), "{err}");
 
     // 3. Concatenated second valid zlib stream inside IDAT.
@@ -140,10 +127,7 @@ fn allows_unused_bytes_only_in_final_idat() {
     let mut concat_zlib_png = png[..idat_start].to_vec();
     concat_zlib_png.extend_from_slice(&make_chunk(b"IDAT", &double_zlib));
     concat_zlib_png.extend_from_slice(iend);
-    assert_eq!(
-        decode_png_image(&concat_zlib_png).unwrap(),
-        decode_png_image(&png).unwrap()
-    );
+    assert_eq!(decode(&concat_zlib_png).unwrap(), decode(&png).unwrap());
 
     assert_eq!(crate::inflate_zlib(&extended, 2).unwrap(), [0, 42]);
     // Complete scanlines alone do not establish a valid Adler-32 trailer.
@@ -159,7 +143,7 @@ fn rejects_chunk_lengths_above_31bit_png_limit() {
         let mut data = png[..33].to_vec();
         data.extend_from_slice(&bad_len.to_be_bytes());
         data.extend_from_slice(b"tEXt");
-        let err = decode_png_image(&data).unwrap_err().to_string();
+        let err = decode(&data).unwrap_err().to_string();
         assert!(
             err.contains("31-bit limit"),
             "expected 31-bit limit error for {bad_len:#x}, got: {err}"
@@ -170,7 +154,7 @@ fn rejects_chunk_lengths_above_31bit_png_limit() {
     let mut truncated = png[..33].to_vec();
     truncated.extend_from_slice(&0x7FFF_FFFFu32.to_be_bytes());
     truncated.extend_from_slice(b"tEXt");
-    let err = decode_png_image(&truncated).unwrap_err().to_string();
+    let err = decode(&truncated).unwrap_err().to_string();
     assert!(
         err.contains("truncated PNG chunk"),
         "expected truncated PNG chunk for 0x7FFF_FFFF, got: {err}"
@@ -390,10 +374,10 @@ fn plte_and_trns_validation_matches_spec_oracle() {
             .map(|(k, p)| format!("{}[{}]", String::from_utf8_lossy(*k), p.len()))
             .collect();
         let label = format!("color type {color_type}, bit depth {bit_depth}, {layout:?}");
-        let image = decode_png_image(&png);
-        let rgba = decode_png_rgba(&png);
-        assert_eq!(image.is_ok(), allowed, "decode_png_image: {label}");
-        assert_eq!(rgba.is_ok(), allowed, "decode_png_rgba: {label}");
+        let image = decode(&png);
+        let rgba = decode_rgba(&png);
+        assert_eq!(image.is_ok(), allowed, "decode: {label}");
+        assert_eq!(rgba.is_ok(), allowed, "decode_rgba: {label}");
         match image {
             Ok(_) => accepted += 1,
             Err(err) => {
@@ -418,8 +402,8 @@ fn rejects_each_invalid_plte_and_trns_combination() {
             .collect();
         let png = png_from_chunks(1, bit_depth, color_type, &chunks);
         assert!(!spec_allows_plte_trns(color_type, bit_depth, &chunks));
-        assert!(decode_png_rgba(&png).is_err());
-        decode_png_image(&png).unwrap_err().to_string()
+        assert!(decode_rgba(&png).is_err());
+        decode(&png).unwrap_err().to_string()
     };
     let (p, t, i): (&[u8; 4], &[u8; 4], &[u8; 4]) = (b"PLTE", b"tRNS", b"IDAT");
     for (color_type, bit_depth, layout, expected) in [
@@ -464,7 +448,7 @@ fn valid_plte_and_trns_still_decode_to_the_right_pixels() {
         let mut chunks: Vec<Chunk> = extra.iter().map(|&(k, p)| (k, p.to_vec())).collect();
         chunks.push((b"IDAT", zero_row_idat(1, bit_depth, color_type)));
         assert!(spec_allows_plte_trns(color_type, bit_depth, &chunks));
-        let image = decode_png_image(&png_from_chunks(1, bit_depth, color_type, &chunks)).unwrap();
+        let image = decode(&png_from_chunks(1, bit_depth, color_type, &chunks)).unwrap();
         (image.color_type(), image.pixels().to_vec())
     };
     let plte: &[u8] = &[10, 20, 30, 40, 50, 60];
@@ -523,14 +507,14 @@ fn dimension_and_output_limits_are_distinct() {
     for n in [0, max + 1, u32::MAX] {
         for (w, h) in [(n, 1), (1, n)] {
             assert!(matches!(
-                decode_png_image(&ihdr_prefix(w, h, 1, 0)),
+                decode(&ihdr_prefix(w, h, 1, 0)),
                 Err(Error::InvalidDimensions { .. })
             ));
         }
     }
     for (w, h) in [(max, 1), (1, max), (max, max), (65536, 65536)] {
         assert!(matches!(
-            decode_png_image(&ihdr_prefix(w, h, 1, 0)),
+            decode(&ihdr_prefix(w, h, 1, 0)),
             Err(Error::LimitExceeded {
                 what: "decoded output"
             })

@@ -6,23 +6,16 @@ part of [cogzilla](https://github.com/moradology/cogzilla).
 ## Example
 
 ```rust
-use pnjet::{BitDepth, ColorType, Encoder, decode_png_image, decode_png_rgba};
+use pnjet::{Format, ImageView, decode, encode};
 
-// One RGBA pixel.
 let rgba = [51, 102, 153, 255];
-let mut encoder = Encoder::new();
-let png = encoder.encode(&rgba, 1, 1, ColorType::Rgba, BitDepth::Eight)?;
+let png = encode(&rgba, 1, 1, Format::Rgba8)?;
+let image = decode(&png)?;
+assert_eq!((image.width(), image.height()), (1, 1));
+assert_eq!(image.into_rgba8()?, rgba);
 
-let (width, height, pixels) = decode_png_rgba(&png)?;
-assert_eq!((width, height), (1, 1));
-assert_eq!(pixels, rgba);
-
-let image = decode_png_image(&png)?;
-assert_eq!(image.color_type(), ColorType::Rgba);
-
-// Reuse the encoder and an output buffer across images.
-let mut out = Vec::new();
-encoder.encode_into(&[0, 128, 255], 3, 1, ColorType::Gray, BitDepth::Eight, &mut out)?;
+let png = ImageView::rgba8(&rgba, 1, 1).encode()?;
+assert_eq!(decode(&png)?.pixels(), rgba);
 # Ok::<(), pnjet::Error>(())
 ```
 
@@ -33,21 +26,20 @@ encoder.encode_into(&[0, 128, 255], 3, 1, ColorType::Gray, BitDepth::Eight, &mut
   framing are checked. Each axis must be in the PNG range 1 through 2³¹ − 1,
   and decoded output is capped at 256 MiB
   (`MAX_DECODED_BYTES`).
-- **Encoder.** A reusable `Encoder` Sub-filters rows with SIMD and keeps its
-  scratch and compressor state between images.
-- **Decoded output** (`DecodedImage`) is always 8-bit with a `color_type()` of
+- **Decoded output** (`Image`) is always 8-bit with a `color_type()` of
   `Gray`, `Rgb` (RGB, or Indexed without transparency) or `Rgba`. It is never
   `GrayAlpha`: GrayAlpha expands to RGBA, as does any Gray, RGB or Indexed
   image with effective `tRNS` transparency. 16-bit samples keep their high
-  byte (16-bit input decodes to 8-bit, so precision is lost); 1/2/4-bit gray is scaled to the full 0–255 range. `decode_png_rgba`
-  always returns RGBA.
-- **Encoding** (`Encoder`) supports Gray, RGB, GrayAlpha and RGBA at 8 or 16
-  bits (`encode`, `encode_into`) and 8-bit Indexed with `PLTE`/`tRNS`
-  (`encode_indexed`, `encode_indexed_into`). Callers that filter their own
-  scanlines can use `encode_prefiltered_into` and
-  `encode_indexed_prefiltered_into`, which validate lengths and filter bytes.
-  The `*_into` methods write into a caller-owned `Vec<u8>` and reuse its
-  capacity.
+  byte, losing precision. Packed grayscale expands to the full 0–255 range.
+  Use `decode_rgba` for direct RGBA8 output without a compact intermediate.
+- **Encoding** accepts packed 8-bit pixels via `encode` and 8-bit palette
+  indices via `encode_indexed` with RGB triples and optional alpha values.
+  Use `encode_filtered` for non-indexed PNG scanlines with a filter byte
+  per row, including packed grayscale and big-endian 16-bit samples.
+  Use `encode_indexed_filtered` for prefiltered 8-bit palette indices.
+  A reusable `Encoder` also accepts plain 16-bit samples and retains its
+  Sub-filter scratch across calls, including on wasm32. Each PNG owns its
+  output buffer. Images must fit the decoder's compact output limit.
 - **Errors** are a typed, `#[non_exhaustive]` `Error` enum (signature, header,
   dimensions, chunk, CRC, limit, deflate, buffer length, palette, …).
 - **`empty_transparent_png`** returns a fully transparent `size`×`size` RGBA
@@ -76,7 +68,7 @@ Other targets use portable scalar code.
 ## Safety
 
 Production code uses `unsafe` at 12 SIMD sites. The AVX2 Sub filter
-`filter_sub_avx2` is the only `unsafe fn`. All 11 `unsafe` blocks across
+`filter_sub_avx2` is the only `unsafe fn`. All production `unsafe` blocks across
 SSE2, AVX2, NEON and WebAssembly `simd128` have `SAFETY` comments.
 Unit tests add four unsafe calls comparing AVX2 with scalar code.
 PNG parsing, inflation and framing use safe Rust.

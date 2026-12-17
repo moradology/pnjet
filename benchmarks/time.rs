@@ -10,13 +10,13 @@ fn main() {
     for name in fs::read_to_string("../cases").unwrap().lines() {
         let input = fs::read(format!("../{name}.png")).unwrap();
         let expected = fs::read(format!("../{name}.raw")).unwrap();
-        assert_eq!(pnjet::decode_png_image(&input).unwrap().pixels(), expected);
+        assert_eq!(pnjet::decode(&input).unwrap().pixels(), expected);
         let count = 1 + 1048576 / expected.len();
         let mut samples = [0; 7];
         for time in &mut samples {
             let start = Instant::now();
             for _ in 0..count {
-                black_box(pnjet::decode_png_image(black_box(&input)).unwrap());
+                black_box(pnjet::decode(black_box(&input)).unwrap());
             }
             *time = start.elapsed().as_nanos() / count as u128;
         }

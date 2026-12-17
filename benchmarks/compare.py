@@ -59,8 +59,8 @@ with tempfile.TemporaryDirectory() as tmp:
     corpus(base)
     for name, call in [
         ("stock", None),
-        ("libdeflater", "libdeflater::Decompressor::new().zlib_decompress(src, &mut out)"),
-        ("blosc", "blosc_decode::zlib::decompress_into(src, &mut out, &mut blosc_decode::zlib::ZlibScratch::new())"),
+        ("libdeflater", "libdeflater::Decompressor::new().zlib_decompress(src, out)"),
+        ("blosc", "blosc_decode::zlib::decompress_into(src, out, &mut blosc_decode::zlib::ZlibScratch::new())"),
     ]:
         print("backend", name, flush=True)
         path = base / name
@@ -79,10 +79,11 @@ with tempfile.TemporaryDirectory() as tmp:
         if call:
             text = text[:text.index("    let mut dec = flate2::bufread::ZlibDecoder")].replace("use std::io::Read;", "")
             text += """
-    let mut out = vec![0; max_bytes];
+    out.resize(max_bytes, 0);
     let n = CALL.map_err(|_| Error::Deflate { message: "inflate".into() })?;
     out.truncate(n);
-    Ok(out)
+    // These benchmark adapters assume a single complete stream without padding.
+    Ok(src.len())
 }
 """.replace("CALL", call)
         src.write_text(text)
@@ -92,7 +93,7 @@ with tempfile.TemporaryDirectory() as tmp:
         with open("Cargo.toml", "a") as f:
             print('\n[lib]\ncrate-type=["cdylib"]\n[profile.release]\nstrip=true\nlto=true', file=f)
         with src.open("a") as f:
-            print('#[unsafe(no_mangle)] pub fn decode(input: &[u8]) -> Result<DecodedImage, Error> { decode_png_image(input) }', file=f)
+            print('#[unsafe(no_mangle)] pub fn benchmark_decode(input: &[u8]) -> Result<Image, Error> { decode(input) }', file=f)
         run("cargo", "build", "--release")
         print("native", next(Path("target/release").glob("libpnjet.*"+("dylib" if sys.platform == "darwin" else "so"))).stat().st_size)
         if name != "libdeflater":

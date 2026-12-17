@@ -1,11 +1,9 @@
 use super::*;
 
 fn prefiltered(w: u32, h: u32, color: ColorType, depth: BitDepth, rows: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
     Encoder::new()
-        .encode_prefiltered_into(rows, w, h, color, depth, &mut out)
-        .unwrap();
-    out
+        .encode_filtered(rows, w, h, color, depth)
+        .unwrap()
 }
 
 /// The IHDR of a PNG: width, height, bit depth, colour type.
@@ -102,10 +100,16 @@ fn direct_png_encoding_is_byte_identical_to_two_buffer_reference() {
     assert_eq!(got_gray.as_slice(), exp_gray.as_slice());
 
     // 2. Indexed PNG with tRNS
-    let mut got_idx = Vec::new();
-    Encoder::new()
-        .encode_indexed_prefiltered_into(&filtered, 16, 16, &plte, Some(&[0u8]), &mut got_idx)
-        .unwrap();
+    // Undo the reference Sub filter to obtain raw palette indices.
+    let mut indices = Vec::new();
+    for row in filtered.as_chunks::<17>().0 {
+        let mut index = 0u8;
+        for &delta in &row[1..] {
+            index = index.wrapping_add(delta);
+            indices.push(index);
+        }
+    }
+    let got_idx = encode_indexed(&indices, 16, 16, &plte, Some(&[0])).unwrap();
     let mut exp_idx = Vec::new();
     exp_idx.extend_from_slice(&PNG_SIG);
     ihdr[9] = 3;
