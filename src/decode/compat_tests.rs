@@ -336,3 +336,105 @@ fn transparency_expansion_checks_budget_before_inflate() {
         })
     ));
 }
+
+#[test]
+fn direct_rgba_matches_compact_expansion() {
+    let (w, h) = (13, 9);
+    let size = (w * h * 4) as usize;
+    let mut decoder = Decoder::new().with_max_bytes(size);
+    let mut dst = vec![42; size];
+    let allocation = dst.as_ptr();
+    for (ct, channels, depths) in [
+        (0, 1, &[1, 2, 4, 8, 16][..]),
+        (2, 3, &[8, 16]),
+        (3, 1, &[1, 2, 4, 8]),
+        (4, 2, &[8, 16]),
+        (6, 4, &[8, 16]),
+    ] {
+        for &depth in depths {
+            let mask = u16::MAX >> (16 - depth);
+            let mut samples: Vec<u16> = (0..w as usize * h as usize * channels)
+                .map(|i| (i as u16).wrapping_mul(0x3517) & mask)
+                .collect();
+            let mut chunks = Vec::new();
+            let mut transparency = vec![None];
+            match ct {
+                0 | 2 => {
+                    let key: Vec<_> = samples[..channels]
+                        .iter()
+                        .flat_map(|s| s.to_be_bytes())
+                        .collect();
+                    // A near miss with identical high bytes at depth 16.
+                    samples.copy_within(..channels, channels);
+                    samples[channels] ^= 1;
+                    transparency.push(Some(key));
+                }
+                3 => {
+                    let entries = 1usize << depth;
+                    let palette: Vec<_> = (0..entries)
+                        .flat_map(|i| [i as u8, 99, !(i as u8)])
+                        .collect();
+                    chunks.push(chunk(b"PLTE", &palette));
+                    transparency.push(Some(vec![255; entries]));
+                    transparency.push(Some(vec![0, 127]));
+                }
+                _ => {}
+            }
+            for alpha in transparency {
+                let mut pre = chunks.clone();
+                if let Some(t) = &alpha {
+                    pre.push(chunk(b"tRNS", t));
+                }
+                for adam7 in [false, true] {
+                    let rows = filtered_scanlines(w, h, channels, depth, adam7, &samples);
+                    let png = build_png(w, h, depth, ct, adam7, &pre, &zlib(&rows));
+                    let compact = decode_png_image(&png).unwrap();
+                    let ch = compact.color_type().channels() as usize;
+                    let expected: Vec<_> = compact
+                        .pixels()
+                        .chunks_exact(ch)
+                        .flat_map(|p| match *p {
+                            [g] => [g, g, g, 255],
+                            [r, g, b] => [r, g, b, 255],
+                            [r, g, b, a] => [r, g, b, a],
+                            _ => unreachable!(),
+                        })
+                        .collect();
+                    if matches!(ct, 0 | 2) && alpha.is_some() {
+                        assert_eq!((expected[3], expected[7]), (0, 255));
+                    }
+                    let (rw, rh, rgba) = decode_png_rgba(&png).unwrap();
+                    assert_eq!((rw, rh), (w, h));
+                    assert_eq!(
+                        rgba, expected,
+                        "type {ct}, depth {depth}, Adam7 {adam7}, alpha {alpha:?}"
+                    );
+                    assert_eq!(decoder.decode_rgba_into(&png, &mut dst).unwrap(), (w, h));
+                    assert_eq!(dst, expected);
+                    assert_eq!(dst.as_ptr(), allocation);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rgba_into_clears_partial_output_on_bad_palette_index() {
+    let png = build_png(
+        1,
+        2,
+        8,
+        3,
+        false,
+        &[chunk(b"PLTE", &[1, 2, 3])],
+        &zlib(&[0, 0, 0, 1]),
+    );
+    let mut dst = vec![9; 8];
+    let allocation = dst.as_ptr();
+    assert!(matches!(
+        Decoder::new().decode_rgba_into(&png, &mut dst),
+        Err(Error::CorruptStream { .. })
+    ));
+    assert!(dst.is_empty());
+    assert_eq!(dst.as_ptr(), allocation);
+}
