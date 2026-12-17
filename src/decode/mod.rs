@@ -134,6 +134,7 @@ pub(crate) fn unfilter_avg4_sse2(row: &mut [u8], prev: &[u8]) {
 
 #[cfg(any(
     target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128"),
     all(
         target_arch = "aarch64",
         target_endian = "little",
@@ -152,6 +153,7 @@ fn load_px_u32<const BPP: usize>(px: &[u8]) -> u32 {
 
 #[cfg(any(
     target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128"),
     all(
         target_arch = "aarch64",
         target_endian = "little",
@@ -240,6 +242,68 @@ fn unfilter_paeth_neon<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm {
+    use super::{load_px_u32, store_px_u32, zip};
+    use core::arch::wasm32::*;
+
+    pub(super) fn sub4(row: &mut [u8]) {
+        let (blocks, tail) = row.as_chunks_mut::<16>();
+        let zero = u8x16_splat(0);
+        let mut left = zero;
+        for block in blocks {
+            // SAFETY: Each block is exactly 16 bytes and the accesses allow unaligned pointers.
+            unsafe {
+                let x = v128_load(block.as_ptr().cast());
+                // Four parallel channel prefix sums, shifting by one then two pixels.
+                let x = u8x16_add(x, i32x4_shuffle::<3, 4, 5, 6>(zero, x));
+                let x = u8x16_add(x, i32x4_shuffle::<0, 1, 4, 5>(zero, x));
+                let out = u8x16_add(x, left);
+                v128_store(block.as_mut_ptr().cast(), out);
+                left = u32x4_splat(u32x4_extract_lane::<3>(out));
+            }
+        }
+        for pixel in tail.as_chunks_mut::<4>().0 {
+            left = u8x16_add(left, u32x4_splat(u32::from_ne_bytes(*pixel)));
+            *pixel = u32x4_extract_lane::<0>(left).to_ne_bytes();
+        }
+    }
+
+    pub(super) fn avg4(row: &mut [u8], prev: &[u8]) {
+        let mut a = u8x16_splat(0);
+        for (rc, pc) in zip(row.as_chunks_mut::<4>().0, prev.as_chunks::<4>().0) {
+            let b = u32x4_splat(u32::from_ne_bytes(*pc));
+            // WASM rounds up. Subtract the low bit of the sum for PNG's floor.
+            let odd = v128_and(v128_xor(a, b), u8x16_splat(1));
+            let avg = u8x16_sub(u8x16_avgr(a, b), odd);
+            a = u8x16_add(u32x4_splat(u32::from_ne_bytes(*rc)), avg);
+            *rc = u32x4_extract_lane::<0>(a).to_ne_bytes();
+        }
+    }
+
+    pub(super) fn paeth<const BPP: usize>(row: &mut [u8], prev: &[u8]) {
+        let mut a = i16x8_splat(0);
+        let mut c = a;
+        for (rc, pc) in zip(row.as_chunks_mut::<BPP>().0, prev.as_chunks::<BPP>().0) {
+            let b = u16x8_extend_low_u8x16(u32x4_splat(load_px_u32::<BPP>(pc)));
+            let da = i16x8_sub(b, c);
+            let db = i16x8_sub(a, c);
+            let pa = i16x8_abs(da);
+            let pb = i16x8_abs(db);
+            let pc = i16x8_abs(i16x8_add(da, db));
+            let min = i16x8_min(i16x8_min(pa, pb), pc);
+            // Select a last so it wins every tie, then b over c.
+            let bc = v128_bitselect(b, c, i16x8_eq(pb, min));
+            let pred = v128_bitselect(a, bc, i16x8_eq(pa, min));
+            let cur = u32x4_splat(load_px_u32::<BPP>(rc));
+            let out = u8x16_add(cur, u8x16_narrow_i16x8(pred, pred));
+            store_px_u32::<BPP>(rc, u32x4_extract_lane::<0>(out));
+            a = u16x8_extend_low_u8x16(out);
+            c = b;
+        }
+    }
+}
+
 #[inline(always)]
 pub(crate) fn unfilter_sub_n<const BPP: usize>(row: &mut [u8]) {
     let mut acc = [0u8; BPP];
@@ -296,7 +360,12 @@ fn unfilter_sub(row: &mut [u8], bpp: usize) {
         4 => {
             #[cfg(target_arch = "x86_64")]
             unfilter_sub4_sse2(row);
-            #[cfg(not(target_arch = "x86_64"))]
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            wasm::sub4(row);
+            #[cfg(not(any(
+                target_arch = "x86_64",
+                all(target_arch = "wasm32", target_feature = "simd128")
+            )))]
             unfilter_sub_n::<4>(row);
         }
         _ => {
@@ -328,7 +397,12 @@ fn unfilter_avg(row: &mut [u8], prev: &[u8], bpp: usize) {
         4 => {
             #[cfg(target_arch = "x86_64")]
             unfilter_avg4_sse2(row, prev);
-            #[cfg(not(target_arch = "x86_64"))]
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            wasm::avg4(row, prev);
+            #[cfg(not(any(
+                target_arch = "x86_64",
+                all(target_arch = "wasm32", target_feature = "simd128")
+            )))]
             unfilter_avg_n::<4>(row, prev);
         }
         _ => {
@@ -355,6 +429,8 @@ fn unfilter_paeth(row: &mut [u8], prev: &[u8], bpp: usize) {
         3 => {
             #[cfg(target_arch = "x86_64")]
             unfilter_paeth_sse2::<3>(row, prev);
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            wasm::paeth::<3>(row, prev);
             #[cfg(all(
                 target_arch = "aarch64",
                 target_endian = "little",
@@ -363,6 +439,7 @@ fn unfilter_paeth(row: &mut [u8], prev: &[u8], bpp: usize) {
             unfilter_paeth_neon::<3>(row, prev);
             #[cfg(not(any(
                 target_arch = "x86_64",
+                all(target_arch = "wasm32", target_feature = "simd128"),
                 all(
                     target_arch = "aarch64",
                     target_endian = "little",
@@ -374,6 +451,8 @@ fn unfilter_paeth(row: &mut [u8], prev: &[u8], bpp: usize) {
         4 => {
             #[cfg(target_arch = "x86_64")]
             unfilter_paeth_sse2::<4>(row, prev);
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            wasm::paeth::<4>(row, prev);
             #[cfg(all(
                 target_arch = "aarch64",
                 target_endian = "little",
@@ -382,6 +461,7 @@ fn unfilter_paeth(row: &mut [u8], prev: &[u8], bpp: usize) {
             unfilter_paeth_neon::<4>(row, prev);
             #[cfg(not(any(
                 target_arch = "x86_64",
+                all(target_arch = "wasm32", target_feature = "simd128"),
                 all(
                     target_arch = "aarch64",
                     target_endian = "little",
