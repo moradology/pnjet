@@ -41,7 +41,7 @@ fn ref_unfilter(filter: u8, row: &mut [u8], prev: &[u8], bpp: usize) {
 #[test]
 fn simd_and_specialized_unfilter_match_reference() {
     let mut x = 0xDEAD_BEEFu32;
-    for bpp in [1usize, 2, 3, 4, 6] {
+    for bpp in 1..=8 {
         let len = 64 * bpp;
         let mut prev = vec![0u8; len];
         let mut base = vec![0u8; len];
@@ -59,19 +59,37 @@ fn simd_and_specialized_unfilter_match_reference() {
                 (x >> 24) as u8
             };
         }
-        for filter in 0..=4u8 {
-            for p in [&[][..], &prev[..]] {
-                let mut got = base.clone();
-                let mut want = base.clone();
-                unfilter_scanline(filter, &mut got, p, bpp).unwrap();
-                ref_unfilter(filter, &mut want, p, bpp);
-                assert_eq!(
-                    got,
-                    want,
-                    "mismatch for filter={filter} bpp={bpp} has_prev={}",
-                    !p.is_empty()
-                );
+        for width in 0..=64 {
+            let len = width * bpp;
+            for filter in 0..=4u8 {
+                for p in [&[][..], &prev[..len]] {
+                    let mut got = base[..len].to_vec();
+                    let mut want = base[..len].to_vec();
+                    unfilter_scanline(filter, &mut got, p, bpp).unwrap();
+                    ref_unfilter(filter, &mut want, p, bpp);
+                    assert_eq!(
+                        got,
+                        want,
+                        "mismatch for width={width} filter={filter} bpp={bpp} has_prev={}",
+                        !p.is_empty()
+                    );
+                }
             }
+        }
+    }
+}
+
+#[test]
+fn paeth_ties_prefer_left_then_above() {
+    for bpp in [3, 4] {
+        // (a,b,c) = (0,3,2) ties a/c, (0,3,1) ties b/c.
+        for (c, winner) in [(2u8, 0u8), (1, 3)] {
+            let mut prev = vec![3; 2 * bpp];
+            prev[..bpp].fill(c);
+            let mut row = vec![255; 2 * bpp];
+            row[..bpp].fill(c.wrapping_neg());
+            unfilter_scanline(4, &mut row, &prev, bpp).unwrap();
+            assert_eq!(&row[bpp..], vec![winner.wrapping_sub(1); bpp]);
         }
     }
 }
@@ -100,8 +118,7 @@ fn paeth_predictor_matches_rfc2083_exhaustively() {
 
 #[test]
 fn avg_unfilter_matches_rfc2083_exhaustively() {
-    // Exercise every (a, b) byte pair across 4-byte pixels (hitting SSE2 on x86_64 and scalar
-    // everywhere else) with cur values that force wrapping modulo 256.
+    // Exercise every byte pair across four-byte pixels with wrapping residuals.
     let mut prev = [0u8; 8];
     let mut row = [0u8; 8];
     for a in 0u8..=255 {
