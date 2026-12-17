@@ -93,13 +93,15 @@ uv run --no-project --python 3.12 oracle/check.py
 
 ### Kani proves
 
-On x86_64, [kernel](src/kani_proofs.rs) and [decoder](src/decode/kani_proofs.rs) harnesses check the Rust row
-kernels against scalar results for every byte value within these bounds:
+On x86_64, [kernel](src/kani_proofs.rs) and
+[decoder](src/decode/kani_proofs.rs) harnesses check the Rust row kernels
+against scalar results for every byte value within these bounds:
 
 - **Predictors** cover all byte triples for signed Paeth distances, RFC
   tie-breaking and Average rounding and wrapping.
-- **Scanline dispatch** reconstructs three pixels at 1–4 bytes per pixel
-  for Sub, Up, Average and Paeth on both first and subsequent rows.
+- **Scanline dispatch** covers both first and subsequent rows. Sub, Up and
+  Average reconstruct three pixels at 1–4 bytes per pixel. Paeth reconstructs
+  three pixels at 1 byte per pixel and two pixels at 2–4 bytes per pixel.
 - **SSE2 Paeth** reconstructs one- and two-pixel RGB and RGBA rows byte for
   byte. The second pixel covers arbitrary left, above and upper-left values,
   including ties.

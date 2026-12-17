@@ -52,12 +52,12 @@ fn avg_lane_wraps() {
     assert!(row[4] == expected);
 }
 
-fn check_row<const BPP: usize, const N: usize>() {
+fn check_row<const BPP: usize, const N: usize>(filters: std::ops::RangeInclusive<u8>) {
     let input: [u8; N] = kani::any();
     let above: [u8; N] = kani::any();
     let first: bool = kani::any();
     let prev: &[u8] = if first { &[] } else { &above };
-    for filter in 1..=4 {
+    for filter in filters {
         let mut row = input;
         assert!(unfilter_scanline(filter, &mut row, prev, BPP).is_ok());
         let mut expected = input;
@@ -82,23 +82,42 @@ fn check_row<const BPP: usize, const N: usize>() {
 #[kani::proof]
 #[kani::unwind(18)]
 fn scanline_bpp1() {
-    check_row::<1, 3>();
+    check_row::<1, 3>(1..=4);
 }
 
 #[kani::proof]
 #[kani::unwind(18)]
-fn scanline_bpp2() {
-    check_row::<2, 6>();
+fn scanline_linear_bpp2() {
+    check_row::<2, 6>(1..=3);
 }
 
 #[kani::proof]
 #[kani::unwind(18)]
-fn scanline_bpp3() {
-    check_row::<3, 9>();
+fn scanline_linear_bpp3() {
+    check_row::<3, 9>(1..=3);
 }
 
 #[kani::proof]
 #[kani::unwind(18)]
-fn scanline_bpp4() {
-    check_row::<4, 12>();
+fn scanline_linear_bpp4() {
+    check_row::<4, 12>(1..=3);
+}
+
+// Bound Paeth to one left dependency per channel to keep CBMC tractable.
+#[kani::proof]
+#[kani::unwind(18)]
+fn scanline_paeth_bpp2() {
+    check_row::<2, 4>(4..=4);
+}
+
+#[kani::proof]
+#[kani::unwind(18)]
+fn scanline_paeth_bpp3() {
+    check_row::<3, 6>(4..=4);
+}
+
+#[kani::proof]
+#[kani::unwind(18)]
+fn scanline_paeth_bpp4() {
+    check_row::<4, 8>(4..=4);
 }
