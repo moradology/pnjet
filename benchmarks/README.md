@@ -45,3 +45,18 @@ requires exact filtered output length. Stock grew to 2048 bytes of capacity
 for 1024 output bytes, both candidates reserved 1024. Blosc initializes
 roughly 14 KiB of inline tables and lengths per call. The public one-shot
 API offers no scratch parameter, so timings include fresh decoder state.
+
+## Encode size vs time (Pareto frontier)
+
+[`pareto/`](pareto) compares pnjet's palette encoder with the `png` crate's
+presets on real tiles and plots the result as `pareto.png` (one example
+scenario: 8-bit palette OpenStreetMap tiles). Timings vary a few percent
+between runs and across machines; byte counts are deterministic.
+
+```sh
+cd benchmarks/pareto
+./fetch_tiles.sh                                   # 12 small tiles, ~1 s apart
+cargo run --release -- tiles > results.json
+uv run --no-project --python 3.12 plot.py results.json ../pareto.png
+```
+
