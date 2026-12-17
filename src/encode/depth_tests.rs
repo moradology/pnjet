@@ -102,7 +102,7 @@ fn direct_png_encoding_is_byte_identical_to_two_buffer_reference() {
     // 2. Indexed PNG with tRNS
     // Undo the reference Sub filter to obtain raw palette indices.
     let mut indices = Vec::new();
-    for row in filtered.chunks_exact(17) {
+    for row in filtered.as_chunks::<17>().0 {
         let mut index = 0u8;
         for &delta in &row[1..] {
             index = index.wrapping_add(delta);
