@@ -3,6 +3,41 @@
 `pnjet` is a PNG encoder and decoder for tile-serving workloads, originally
 part of [cogzilla](https://github.com/moradology/cogzilla).
 
+## Why pnjet
+
+`pnjet` is deliberately not a general-purpose PNG library. Tile servers encode
+the same kind of small image over and over, so it picks one point on the
+size/time tradeoff and optimizes for it: Sub-only row filtering (SIMD), fast
+deflate (`libdeflater` level 1) and an `Encoder` that reuses its buffers. For
+anything else (native-depth decode, metadata chunks, APNG, adaptive filtering
+or maximum compression), use the [`png`](https://crates.io/crates/png) or
+[`image`](https://crates.io/crates/image) crates.
+
+Measured on 12 real OpenStreetMap tiles (256×256, 8-bit palette), encoding
+the same indices and palette with each encoder (totals across all 12 tiles;
+Apple Silicon, `png` 0.17.16):
+
+| Encoder | Output | Size vs `pnjet` | Time vs `pnjet` |
+| --- | ---: | ---: | ---: |
+| `png` Fast, Sub filter | 406 KB | 126% | 0.37× (2.7× faster) |
+| `png` Fast, adaptive filter | 386 KB | 120% | 0.61× (1.6× faster) |
+| **`pnjet`** | **321 KB** | **100%** | **1.0× (~94 µs/tile)** |
+| `png` Default, adaptive filter | 332 KB | 103% | 4.6× slower |
+| `png` Best, adaptive filter | 330 KB | 103% | 25× slower |
+
+`pnjet`, `png` Fast+Sub and `png` Fast+adaptive are Pareto-optimal: nothing
+else tested is both faster and smaller. `png` Default and Best are dominated.
+They cost 4.6–25× more time for slightly larger files on these tiles. The
+`png` Fast presets are faster but produce 20–26% larger files. Choose `pnjet`
+when you encode per request and want small files cheaply. If encoding is
+cached or offline, or CPU matters more than bytes, a different point on the
+curve may suit you better.
+
+Decoding is not a strength: on the same tiles, decoding to RGBA took about
+1.4× as long as the `png` crate (1.09 ms vs 0.80 ms for all 12). The tiles
+come from one provider and one machine, so run your own tiles before
+deciding.
+
 ## Example
 
 ```rust
