@@ -68,7 +68,7 @@ jobs:
         run: |
           cargo install --locked kani-verifier --version "$KANI_VERSION"
           cargo kani setup
-      - run: cargo kani --output-format terse -j 2
+      - run: cargo kani --output-format terse -j 4
 
   wasm:
     runs-on: ubuntu-24.04

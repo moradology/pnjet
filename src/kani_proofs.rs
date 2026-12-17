@@ -92,3 +92,15 @@ fn kani_filter_sub_avx2_bounds_and_equiv() {
     check_sub::<3, 13>(row, out);
     check_sub::<4, 12>(row, out);
 }
+
+#[kani::proof]
+#[kani::unwind(38)]
+fn kani_filter_sub_max_tail() {
+    // One vector followed by the longest possible scalar remainder.
+    let src: [u8; 31] = kani::any();
+    let out: [u8; 36] = kani::any();
+    check_sub::<1, 15>(&src, out);
+    check_sub::<2, 14>(&src, out);
+    check_sub::<3, 13>(&src, out);
+    check_sub::<4, 12>(&src, out);
+}
