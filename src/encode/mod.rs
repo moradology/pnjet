@@ -787,13 +787,18 @@ pub fn encode_indexed_filtered(
 ///
 /// Sub-filters plain pixels with SIMD where available. The encoder retains
 /// scanline scratch and the native libdeflate compressor across calls.
-/// On wasm32 stored blocks are written directly into a fresh output vector.
-/// Returning it leaves the encoder's scratch allocation in place.
+/// Natively, each PNG is compressed into a buffer the encoder keeps and then
+/// copied into a returned `Vec` whose capacity equals its length. A call that
+/// leaves that buffer above 8 MiB (about a 1024×1024 RGBA image) releases it,
+/// so an encoder kept for reuse does not hold a large image's buffer for good.
+/// On wasm32 stored blocks are written directly into the returned `Vec`.
 ///
 /// Encoding is not limited by [`MAX_DECODED_BYTES`](crate::MAX_DECODED_BYTES).
 /// A larger image encodes to a valid PNG that [`decode`](crate::decode) rejects.
 pub struct Encoder {
     filtered: Vec<u8>,
+    /// Compressed PNG before it is copied out (unused on wasm32).
+    png: Vec<u8>,
     deflater: Deflater,
 }
 
@@ -814,6 +819,7 @@ impl Encoder {
     pub fn new() -> Self {
         Self {
             filtered: Vec::new(),
+            png: Vec::new(),
             deflater: Deflater::new(),
         }
     }
@@ -839,7 +845,6 @@ impl Encoder {
         color: ColorType,
         depth: BitDepth,
     ) -> Result<Vec<u8>, Error> {
-        let mut out = Vec::new();
         if color == ColorType::Indexed {
             return Err(Error::UnsupportedFormat {
                 color_type: color.png_code(),
@@ -851,8 +856,13 @@ impl Encoder {
         check_len(filtered_len - height as usize, pixels.len())?;
         self.filter_rows(pixels, row_bytes, filtered_len, bpp)?;
         let ihdr = build_ihdr(width, height, depth.bits(), color.png_code());
-        write_png(&mut self.deflater, &ihdr, None, &self.filtered, &mut out)?;
-        Ok(out)
+        write_png(
+            &mut self.deflater,
+            &mut self.png,
+            &ihdr,
+            None,
+            &self.filtered,
+        )
     }
 
     /// Encode one 8-bit palette index per pixel with a `PLTE`
@@ -871,7 +881,6 @@ impl Encoder {
         palette: &[u8],
         trns: Option<&[u8]>,
     ) -> Result<Vec<u8>, Error> {
-        let mut out = Vec::new();
         let (entries, row_bytes, filtered_len) = indexed_layout(width, height, palette, trns)?;
         // `filtered_len = (row_bytes + 1) * height >= height` (checked in `layout`).
         check_len(filtered_len - height as usize, indices.len())?;
@@ -884,12 +893,11 @@ impl Encoder {
         let ihdr = build_ihdr(width, height, 8, ColorType::Indexed.png_code());
         write_png(
             &mut self.deflater,
+            &mut self.png,
             &ihdr,
             Some((palette, trns)),
             &self.filtered,
-            &mut out,
-        )?;
-        Ok(out)
+        )
     }
 
     /// Compress PNG-filtered 8-bit indices with RGB triples and optional alpha.
@@ -911,19 +919,17 @@ impl Encoder {
         palette: &[u8],
         trns: Option<&[u8]>,
     ) -> Result<Vec<u8>, Error> {
-        let mut out = Vec::new();
         let (_, row_bytes, filtered_len) = indexed_layout(width, height, palette, trns)?;
         check_len(filtered_len, filtered.len())?;
         check_filter_bytes(filtered, row_bytes)?;
         let ihdr = build_ihdr(width, height, 8, ColorType::Indexed.png_code());
         write_png(
             &mut self.deflater,
+            &mut self.png,
             &ihdr,
             Some((palette, trns)),
             filtered,
-            &mut out,
-        )?;
-        Ok(out)
+        )
     }
 
     /// Compress scanlines that are already PNG-filtered (each row prefixed
@@ -945,13 +951,11 @@ impl Encoder {
         color: ColorType,
         depth: BitDepth,
     ) -> Result<Vec<u8>, Error> {
-        let mut out = Vec::new();
         let (row_bytes, filtered_len) = prefiltered_layout(width, height, color, depth)?;
         check_len(filtered_len, filtered.len())?;
         check_filter_bytes(filtered, row_bytes)?;
         let ihdr = build_ihdr(width, height, depth.bits(), color.png_code());
-        write_png(&mut self.deflater, &ihdr, None, filtered, &mut out)?;
-        Ok(out)
+        write_png(&mut self.deflater, &mut self.png, &ihdr, None, filtered)
     }
 
     /// Sub-filter `pixels` (rows of `row_bytes`) into the scratch buffer.
@@ -983,18 +987,30 @@ impl Encoder {
     }
 }
 
-/// Frame `filtered` scanlines behind `IHDR` (and `PLTE`/`tRNS` when indexed).
+/// An [`Encoder`] releases its compression buffer after a call that leaves it
+/// larger than this, which covers a 1024×1024 RGBA image's compression bound.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+const MAX_RETAINED_PNG_BUFFER: usize = 8 << 20;
+
+/// Frame `filtered` scanlines behind `IHDR` (and `PLTE`/`tRNS` when indexed),
+/// returning a PNG whose capacity equals its length.
+///
+/// Natively the compressor writes into `scratch`, which is sized for its worst
+/// case and kept for the next call, and only the finished PNG is copied out.
+/// wasm32 stored blocks have an exact length, so they go straight into the result.
+#[cfg_attr(target_arch = "wasm32", allow(clippy::ptr_arg))]
 fn write_png(
     deflater: &mut Deflater,
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] scratch: &mut Vec<u8>,
     ihdr: &[u8; 13],
     plte_trns: Option<(&[u8], Option<&[u8]>)>,
     filtered: &[u8],
-    out: &mut Vec<u8>,
-) -> Result<(), Error> {
+) -> Result<Vec<u8>, Error> {
     // An empty `tRNS` is invalid per libpng ("tRNS: invalid") and means the
     // same as no `tRNS` (every entry opaque), so omit it.
     let plte_trns = plte_trns.map(|(plte, trns)| (plte, trns.filter(|t| !t.is_empty())));
-    encode_png_direct_into(deflater, png_header_len(plte_trns), filtered, out, |dst| {
+    let header_len = png_header_len(plte_trns);
+    let write_headers = |dst: &mut Vec<u8>| {
         write_chunk(dst, *b"IHDR", ihdr);
         if let Some((plte, trns)) = plte_trns {
             write_chunk(dst, *b"PLTE", plte);
@@ -1002,22 +1018,27 @@ fn write_png(
                 write_chunk(dst, *b"tRNS", t);
             }
         }
-    })?;
-    trim_png(out);
-    Ok(())
-}
-
-/// Release the compressor's worst-case reservation, so a small PNG doesn't hold
-/// an allocation the size of its scanlines. The copy is only the PNG, and is
-/// skipped when the spare capacity is already small (as for stored blocks).
-/// If the copy cannot be allocated, the PNG keeps its larger buffer.
-fn trim_png(out: &mut Vec<u8>) {
-    if out.capacity() - out.len() > out.len() / 8 + 64 {
-        let mut trimmed = Vec::new();
-        if trimmed.try_reserve_exact(out.len()).is_ok() {
-            trimmed.extend_from_slice(out);
-            *out = trimmed;
+    };
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut out = Vec::new();
+        encode_png_direct_into(deflater, header_len, filtered, &mut out, write_headers)?;
+        Ok(out)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let png = encode_png_direct_into(deflater, header_len, filtered, scratch, write_headers)
+            .and_then(|()| {
+                let mut out = Vec::new();
+                out.try_reserve_exact(scratch.len())
+                    .map_err(|_| output_too_big())?;
+                out.extend_from_slice(scratch);
+                Ok(out)
+            });
+        if scratch.capacity() > MAX_RETAINED_PNG_BUFFER {
+            *scratch = Vec::new();
         }
+        png
     }
 }
 
@@ -1645,7 +1666,7 @@ mod encoder_tests {
         let rows = vec![0; (w as usize + 1) * h as usize];
         let png = encode_indexed_filtered(&rows, w, h, &[0; 3], Some(&[0])).unwrap();
         // The compressor's 64 MiB reservation is not kept for a small PNG.
-        assert!(png.capacity() <= png.len() + png.len() / 8 + 64);
+        assert_eq!(png.capacity(), png.len());
         assert!(matches!(decode(&png), Err(Error::LimitExceeded { .. })));
         // pnjet's decoder cannot be raised past its limit, so inflate the stream.
         assert_eq!(png[16..24], [w.to_be_bytes(), h.to_be_bytes()].concat());
@@ -1662,6 +1683,25 @@ mod encoder_tests {
             pos += 12 + len;
         }
         assert_eq!(crate::inflate_zlib(&idat, rows.len()).unwrap(), rows);
+    }
+
+    #[test]
+    fn encoder_releases_large_png_buffer() {
+        let mut enc = Encoder::new();
+        // Over 8 MiB of rows, so the compression buffer outgrows the cap.
+        let (w, h) = (4096u32, 2049u32);
+        assert!((w as usize + 1) * h as usize > MAX_RETAINED_PNG_BUFFER);
+        let rows = vec![0; (w as usize + 1) * h as usize];
+        let png = enc.encode_filtered(&rows, w, h, ColorType::Gray, BitDepth::Eight);
+        assert_eq!(decode(&png.unwrap()).unwrap().width(), w);
+        assert_eq!(enc.png.capacity(), 0);
+        // A small image still encodes, and natively its buffer is kept for reuse.
+        let png = enc
+            .encode_filtered(&[0, 7], 1, 1, ColorType::Gray, BitDepth::Eight)
+            .unwrap();
+        assert_eq!(decode(&png).unwrap().pixels(), [7]);
+        assert_eq!(png.capacity(), png.len());
+        assert_eq!(enc.png.capacity() > 0, cfg!(not(target_arch = "wasm32")));
     }
 
     #[test]

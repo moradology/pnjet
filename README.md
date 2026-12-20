@@ -78,8 +78,9 @@ assert_eq!(decode(&png)?.pixels(), rgba);
   per row, including packed grayscale and big-endian 16-bit samples.
   Use `encode_indexed_filtered` for prefiltered 8-bit palette indices.
   A reusable `Encoder` also accepts plain 16-bit samples and retains its
-  Sub-filter scratch across calls, including on wasm32. Each PNG owns its
-  output buffer, trimmed to about its length. Encoding has no `MAX_DECODED_BYTES` cap: larger images
+  Sub-filter scratch across calls, including on wasm32. Natively it also keeps
+  its compression buffer, releasing it after a call that leaves it above 8 MiB.
+  Each PNG owns an output buffer of exactly its length. Encoding has no `MAX_DECODED_BYTES` cap: larger images
   encode to valid PNGs that `pnjet`'s own decoder rejects.
 - **Errors** are a typed, `#[non_exhaustive]` `Error` enum (signature, header,
   dimensions, chunk, CRC, limit, deflate, buffer length, palette, …).
