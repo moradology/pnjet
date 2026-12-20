@@ -1002,7 +1002,18 @@ fn write_png(
                 write_chunk(dst, *b"tRNS", t);
             }
         }
-    })
+    })?;
+    trim_png(out);
+    Ok(())
+}
+
+/// Release the compressor's worst-case reservation, so a small PNG doesn't hold
+/// an allocation the size of its scanlines. The realloc copies only the PNG, and
+/// is skipped when the spare capacity is already small (as for stored blocks).
+fn trim_png(out: &mut Vec<u8>) {
+    if out.capacity() - out.len() > out.len() / 8 + 64 {
+        out.shrink_to_fit();
+    }
 }
 
 /// Fully transparent `size`×`size` RGBA8 PNG, e.g. for empty/nodata tiles.
@@ -1034,10 +1045,7 @@ pub fn empty_transparent_png(size: u32) -> Result<Vec<u8>, Error> {
                 what: "decoded output",
             })?;
         let raw = vec![0u8; raw_len];
-        let mut out =
-            Encoder::new().encode_filtered(&raw, dim, dim, ColorType::Rgba, BitDepth::Eight)?;
-        out.shrink_to_fit();
-        Ok(out)
+        Encoder::new().encode_filtered(&raw, dim, dim, ColorType::Rgba, BitDepth::Eight)
     };
     static PNG_256: OnceLock<Vec<u8>> = OnceLock::new();
     static PNG_512: OnceLock<Vec<u8>> = OnceLock::new();
@@ -1631,6 +1639,8 @@ mod encoder_tests {
         assert!(w as usize * h as usize * 4 > crate::MAX_DECODED_BYTES);
         let rows = vec![0; (w as usize + 1) * h as usize];
         let png = encode_indexed_filtered(&rows, w, h, &[0; 3], Some(&[0])).unwrap();
+        // The compressor's 64 MiB reservation is not kept for a small PNG.
+        assert!(png.capacity() <= png.len() + png.len() / 8 + 64);
         assert!(matches!(decode(&png), Err(Error::LimitExceeded { .. })));
         // pnjet's decoder cannot be raised past its limit, so inflate the stream.
         assert_eq!(png[16..24], [w.to_be_bytes(), h.to_be_bytes()].concat());
