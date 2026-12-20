@@ -21,15 +21,18 @@ fn png_len(header_len: usize, zlib_len: usize) -> Option<usize> {
         .checked_add(PNG_IEND.len())
 }
 
-/// Reserve the whole PNG up front, so output too large for this target is an
+fn output_too_big() -> Error {
+    Error::LimitExceeded {
+        what: "encoded output",
+    }
+}
+
+/// Reserve a PNG of `len` bytes, so output too large for this target is an
 /// error instead of a capacity-overflow panic or an allocation abort.
 fn reserve_png(out: &mut Vec<u8>, len: Option<usize>) -> Result<(), Error> {
-    let too_big = || Error::LimitExceeded {
-        what: "encoded output",
-    };
-    let len = len.ok_or_else(too_big)?;
+    let len = len.ok_or_else(output_too_big)?;
     out.try_reserve_exact(len.saturating_sub(out.len()))
-        .map_err(|_| too_big())
+        .map_err(|_| output_too_big())
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -210,8 +213,24 @@ fn encode_png_direct_into(
         target_arch = "wasm32"
     )))]
     {
-        use std::io::Write;
-        // An estimate: `out` grows if the stream is larger.
+        use std::io::{self, Write};
+
+        /// Appends to a `Vec`, reporting a failed allocation instead of aborting.
+        struct TryVec<'a>(&'a mut Vec<u8>);
+        impl Write for TryVec<'_> {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0
+                    .try_reserve(buf.len())
+                    .map_err(|_| io::ErrorKind::OutOfMemory)?;
+                self.0.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        // An estimate; `TryVec` grows `out` if the stream is larger.
         let zlib_len = filtered.len().checked_add(64);
         reserve_png(out, zlib_len.and_then(|n| png_len(header_len, n)))?;
         out.extend_from_slice(&PNG_SIG);
@@ -219,15 +238,12 @@ fn encode_png_direct_into(
 
         let idat_hdr = out.len();
         out.extend_from_slice(&[0, 0, 0, 0, b'I', b'D', b'A', b'T']);
-        {
-            let mut enc = flate2::write::ZlibEncoder::new(&mut *out, flate2::Compression::fast());
-            #[allow(clippy::expect_used)] // invariant: io::Write for Vec<u8> is infallible
-            enc.write_all(filtered)
-                .expect("invariant: flate2 write to Vec<u8> is infallible");
-            #[allow(clippy::expect_used)] // invariant: io::Write for Vec<u8> is infallible
-            enc.finish()
-                .expect("invariant: flate2 finish to Vec<u8> is infallible");
-        }
+        // Growing `out` is the only step that can fail.
+        let mut enc = flate2::write::ZlibEncoder::new(TryVec(out), flate2::Compression::fast());
+        enc.write_all(filtered).map_err(|_| output_too_big())?;
+        enc.finish().map_err(|_| output_too_big())?;
+        // The stream may have outgrown the estimate, so reserve its framing too.
+        reserve_png(out, png_len(idat_hdr, out.len() - idat_hdr - 8))?;
         finalize_idat_chunks(out, idat_hdr);
         Ok(())
     }
