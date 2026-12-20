@@ -207,7 +207,7 @@ pub enum Error {
         chunk: [u8; 4],
     },
     /// Decoded, compressed or inflated size exceeds [`MAX_DECODED_BYTES`] or the size the header implies.
-    /// From an encoder: the scanlines would exceed `isize::MAX` bytes or could not be allocated.
+    /// From an encoder: the scanlines or the PNG would exceed `isize::MAX` bytes or could not be allocated.
     LimitExceeded {
         /// Which buffer exceeded the limit.
         what: &'static str,

@@ -8,12 +8,35 @@ use crate::{BitDepth, ColorType, Error};
 const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 const PNG_IEND: [u8; 12] = [0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82];
 
+/// Length of a PNG with `header_len` bytes before `IDAT` (signature included) and a
+/// `zlib_len`-byte stream split into `IDAT` chunks of 12 framing bytes each.
+fn png_len(header_len: usize, zlib_len: usize) -> Option<usize> {
+    let idat_framing = zlib_len
+        .div_ceil(crate::MAX_PNG_CHUNK_LEN)
+        .max(1)
+        .checked_mul(12)?;
+    header_len
+        .checked_add(zlib_len)?
+        .checked_add(idat_framing)?
+        .checked_add(PNG_IEND.len())
+}
+
+/// Reserve the whole PNG up front, so output too large for this target is an
+/// error instead of a capacity-overflow panic or an allocation abort.
+fn reserve_png(out: &mut Vec<u8>, len: Option<usize>) -> Result<(), Error> {
+    let too_big = || Error::LimitExceeded {
+        what: "encoded output",
+    };
+    let len = len.ok_or_else(too_big)?;
+    out.try_reserve_exact(len.saturating_sub(out.len()))
+        .map_err(|_| too_big())
+}
+
 #[cfg(any(target_arch = "wasm32", test))]
 #[inline]
-fn stored_png_exact_len(header_len: usize, filtered_len: usize) -> usize {
+fn stored_png_exact_len(header_len: usize, filtered_len: usize) -> Option<usize> {
     let blocks = filtered_len.div_ceil(65_535).max(1);
-    let zlib_len = 2 + blocks * 5 + filtered_len + 4;
-    header_len + 8 + zlib_len + 4 + PNG_IEND.len()
+    png_len(header_len, filtered_len.checked_add(2 + blocks * 5 + 4)?)
 }
 
 #[inline(always)]
@@ -102,13 +125,10 @@ fn encode_png_libdeflate(
     filtered: &[u8],
     dst: &mut Vec<u8>,
     write_headers: impl FnOnce(&mut Vec<u8>),
-) {
+) -> Result<(), Error> {
     let bound = compressor.zlib_compress_bound(filtered.len());
-    let needed = header_len + 8 + bound + 4 + PNG_IEND.len();
     dst.clear();
-    if dst.capacity() < needed {
-        dst.reserve(needed);
-    }
+    reserve_png(dst, png_len(header_len, bound))?;
     dst.extend_from_slice(&PNG_SIG);
     write_headers(dst);
 
@@ -125,6 +145,7 @@ fn encode_png_libdeflate(
     dst.truncate(data_start + written);
 
     finalize_idat_chunks(dst, idat_hdr);
+    Ok(())
 }
 /// Per-encoder compression state (a reusable `libdeflate` compressor with `c-codecs`).
 #[cfg(all(feature = "c-codecs", not(target_arch = "wasm32")))]
@@ -166,25 +187,23 @@ fn encode_png_direct_into(
     filtered: &[u8],
     out: &mut Vec<u8>,
     write_headers: impl FnOnce(&mut Vec<u8>),
-) {
+) -> Result<(), Error> {
     out.clear();
     #[cfg(all(feature = "c-codecs", not(target_arch = "wasm32")))]
     {
-        encode_png_libdeflate(&mut deflater.0, header_len, filtered, out, write_headers);
+        encode_png_libdeflate(&mut deflater.0, header_len, filtered, out, write_headers)
     }
     #[cfg(target_arch = "wasm32")]
     {
         // Browser/WASM tiles stay local in memory and never cross a network, so emit an RFC 1950 /
         // RFC 1951 stored-block zlib stream directly into `out` without allocating a 32 KiB+
         // `flate2`/`zlib-rs` compressor state per tile.
-        let needed = stored_png_exact_len(header_len, filtered.len());
-        if out.capacity() < needed {
-            out.reserve_exact(needed - out.len());
-        }
+        reserve_png(out, stored_png_exact_len(header_len, filtered.len()))?;
         out.extend_from_slice(&PNG_SIG);
         write_headers(out);
 
         write_stored_idat(out, filtered);
+        Ok(())
     }
     #[cfg(not(any(
         all(feature = "c-codecs", not(target_arch = "wasm32")),
@@ -192,10 +211,9 @@ fn encode_png_direct_into(
     )))]
     {
         use std::io::Write;
-        let needed = header_len + 8 + filtered.len() + 64 + 4 + PNG_IEND.len();
-        if out.capacity() < needed {
-            out.reserve(needed - out.len());
-        }
+        // An estimate: `out` grows if the stream is larger.
+        let zlib_len = filtered.len().checked_add(64);
+        reserve_png(out, zlib_len.and_then(|n| png_len(header_len, n)))?;
         out.extend_from_slice(&PNG_SIG);
         write_headers(out);
 
@@ -211,6 +229,7 @@ fn encode_png_direct_into(
                 .expect("invariant: flate2 finish to Vec<u8> is infallible");
         }
         finalize_idat_chunks(out, idat_hdr);
+        Ok(())
     }
 }
 #[cfg(any(target_arch = "wasm32", test))]
@@ -791,8 +810,8 @@ impl Encoder {
     ///
     /// # Errors
     ///
-    /// [`Error::LimitExceeded`] if the scanlines would exceed `isize::MAX` bytes
-    /// or their scratch buffer cannot be allocated,
+    /// [`Error::LimitExceeded`] if the scanlines or the PNG would exceed
+    /// `isize::MAX` bytes or cannot be allocated,
     /// [`Error::UnsupportedFormat`], [`Error::InvalidDimensions`], or
     /// [`Error::InvalidBufferLength`] if `pixels.len()` is not
     /// `width * height * bytes_per_pixel`.
@@ -816,7 +835,7 @@ impl Encoder {
         check_len(filtered_len - height as usize, pixels.len())?;
         self.filter_rows(pixels, row_bytes, filtered_len, bpp)?;
         let ihdr = build_ihdr(width, height, depth.bits(), color.png_code());
-        write_png(&mut self.deflater, &ihdr, None, &self.filtered, &mut out);
+        write_png(&mut self.deflater, &ihdr, None, &self.filtered, &mut out)?;
         Ok(out)
     }
 
@@ -853,7 +872,7 @@ impl Encoder {
             Some((palette, trns)),
             &self.filtered,
             &mut out,
-        );
+        )?;
         Ok(out)
     }
 
@@ -887,7 +906,7 @@ impl Encoder {
             Some((palette, trns)),
             filtered,
             &mut out,
-        );
+        )?;
         Ok(out)
     }
 
@@ -915,7 +934,7 @@ impl Encoder {
         check_len(filtered_len, filtered.len())?;
         check_filter_bytes(filtered, row_bytes)?;
         let ihdr = build_ihdr(width, height, depth.bits(), color.png_code());
-        write_png(&mut self.deflater, &ihdr, None, filtered, &mut out);
+        write_png(&mut self.deflater, &ihdr, None, filtered, &mut out)?;
         Ok(out)
     }
 
@@ -955,7 +974,7 @@ fn write_png(
     plte_trns: Option<(&[u8], Option<&[u8]>)>,
     filtered: &[u8],
     out: &mut Vec<u8>,
-) {
+) -> Result<(), Error> {
     // An empty `tRNS` is invalid per libpng ("tRNS: invalid") and means the
     // same as no `tRNS` (every entry opaque), so omit it.
     let plte_trns = plte_trns.map(|(plte, trns)| (plte, trns.filter(|t| !t.is_empty())));
@@ -967,7 +986,7 @@ fn write_png(
                 write_chunk(dst, *b"tRNS", t);
             }
         }
-    });
+    })
 }
 
 /// Fully transparent `size`×`size` RGBA8 PNG, e.g. for empty/nodata tiles.
@@ -1110,7 +1129,7 @@ mod filter_sub_tests {
         let alpha = [0; 256];
         let header = png_header_len(Some((&palette, Some(&alpha))));
         assert_eq!(header, 1081);
-        let needed = stored_png_exact_len(header, filtered.len());
+        let needed = stored_png_exact_len(header, filtered.len()).unwrap();
         assert_eq!(needed, 69_821);
 
         let mut out = Vec::with_capacity(needed);
@@ -1275,11 +1294,18 @@ mod layout_overflow_tests {
     }
 
     #[test]
-    fn scratch_reservation_failure_returns_error() {
+    fn reservation_failure_returns_error() {
         assert!(matches!(
             Encoder::new().filter_rows(&[], 1, usize::MAX, 1),
             Err(Error::LimitExceeded { .. })
         ));
+        // Output framing past `isize::MAX` (reachable from a 2 GiB buffer on 32-bit targets).
+        for len in [png_len(isize::MAX as usize, 1), png_len(1, usize::MAX)] {
+            assert!(matches!(
+                reserve_png(&mut Vec::new(), len),
+                Err(Error::LimitExceeded { .. })
+            ));
+        }
     }
 
     #[test]
