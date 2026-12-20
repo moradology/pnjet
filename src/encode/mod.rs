@@ -519,27 +519,16 @@ fn check_prefiltered_format(color: ColorType, depth: BitDepth) -> Result<(), Err
     }
 }
 
-// Match compact decode's expansion before reserving scanline scratch.
-fn check_dimensions(
-    width: u32,
-    height: u32,
-    color: ColorType,
-    transparent: bool,
-) -> Result<(), Error> {
+/// Each axis must be in `1..=2^31 - 1` (ISO/IEC 15948 §11.2.2).
+///
+/// There is deliberately no decoded-size cap here: besides the output, the
+/// encoder allocates at most a filtered copy of the caller's pixels (one extra
+/// byte per row), and `scanline_layout` checks that arithmetic.
+/// [`MAX_DECODED_BYTES`](crate::MAX_DECODED_BYTES) guards decoding of untrusted input.
+fn check_dimensions(width: u32, height: u32) -> Result<(), Error> {
     let max = crate::MAX_PNG_CHUNK_LEN as u32;
     if width == 0 || height == 0 || width > max || height > max {
         return Err(Error::InvalidDimensions { width, height });
-    }
-    let channels = match color {
-        ColorType::Gray => 1,
-        ColorType::Rgb => 3,
-        ColorType::Indexed if !transparent => 3,
-        _ => 4,
-    };
-    if u64::from(width) * u64::from(height) * channels > crate::MAX_DECODED_BYTES as u64 {
-        return Err(Error::LimitExceeded {
-            what: "decoded output",
-        });
     }
     Ok(())
 }
@@ -551,7 +540,7 @@ fn prefiltered_layout(
     depth: BitDepth,
 ) -> Result<(usize, usize), Error> {
     check_prefiltered_format(color, depth)?;
-    check_dimensions(width, height, color, false)?;
+    check_dimensions(width, height)?;
     let bits_per_pixel = color.channels() as usize * depth.bits() as usize;
     let too_big = Error::LimitExceeded { what: "image" };
     let (row_bytes, filtered_len, _) =
@@ -578,10 +567,9 @@ fn layout(
     height: u32,
     color: ColorType,
     depth: BitDepth,
-    transparent: bool,
 ) -> Result<(usize, usize, usize), Error> {
     check_format(color, depth)?;
-    check_dimensions(width, height, color, transparent)?;
+    check_dimensions(width, height)?;
     let bpp = color.channels() as usize * (depth.bits() as usize / 8);
     let too_big = Error::LimitExceeded { what: "image" };
     let (row_bytes, filtered_len, _) =
@@ -640,13 +628,7 @@ fn indexed_layout(
     trns: Option<&[u8]>,
 ) -> Result<(usize, usize, usize), Error> {
     let entries = check_palette(palette, trns)?;
-    let (_, row_bytes, filtered_len) = layout(
-        width,
-        height,
-        ColorType::Indexed,
-        BitDepth::Eight,
-        trns.is_some_and(|alpha| alpha.iter().any(|&a| a < 255)),
-    )?;
+    let (_, row_bytes, filtered_len) = layout(width, height, ColorType::Indexed, BitDepth::Eight)?;
     Ok((entries, row_bytes, filtered_len))
 }
 
@@ -772,6 +754,9 @@ pub fn encode_indexed_filtered(
 /// scanline scratch and the native libdeflate compressor across calls.
 /// On wasm32 stored blocks are written directly into a fresh output vector.
 /// Returning it leaves the encoder's scratch allocation in place.
+///
+/// Encoding is not limited by [`MAX_DECODED_BYTES`](crate::MAX_DECODED_BYTES).
+/// A larger image encodes to a valid PNG that [`decode`](crate::decode) rejects.
 pub struct Encoder {
     filtered: Vec<u8>,
     deflater: Deflater,
@@ -806,7 +791,8 @@ impl Encoder {
     ///
     /// # Errors
     ///
-    /// [`Error::LimitExceeded`] if compact decoding would exceed the output limit,
+    /// [`Error::LimitExceeded`] if the scanlines would exceed `isize::MAX` bytes
+    /// or their scratch buffer cannot be allocated,
     /// [`Error::UnsupportedFormat`], [`Error::InvalidDimensions`], or
     /// [`Error::InvalidBufferLength`] if `pixels.len()` is not
     /// `width * height * bytes_per_pixel`.
@@ -825,7 +811,7 @@ impl Encoder {
                 bit_depth: depth.bits(),
             });
         }
-        let (bpp, row_bytes, filtered_len) = layout(width, height, color, depth, false)?;
+        let (bpp, row_bytes, filtered_len) = layout(width, height, color, depth)?;
         // `filtered_len = (row_bytes + 1) * height >= height` (checked in `layout`).
         check_len(filtered_len - height as usize, pixels.len())?;
         self.filter_rows(pixels, row_bytes, filtered_len, bpp)?;
@@ -1345,7 +1331,7 @@ mod layout_overflow_tests {
         ] {
             for depth in [BitDepth::Eight, BitDepth::Sixteen] {
                 for (w, h) in [(max, max), (1_431_655_765, 1), (1_431_655_765, max)] {
-                    let r = layout(w, h, color, depth, false);
+                    let r = layout(w, h, color, depth);
                     if let Ok((bpp, rb, f)) = r {
                         assert_eq!(rb, w as usize * bpp);
                         assert_eq!(f, (rb + 1) * h as usize);
@@ -1563,8 +1549,27 @@ mod encoder_tests {
                 );
             }
         }
-        for result in [
-            encode(&[], 1 << 27, 1, Format::GrayAlpha8),
+        // Over the decoder's limit once expanded to RGBA, but valid to encode.
+        for (result, expected) in [
+            (encode(&[], 1 << 27, 1, Format::GrayAlpha8), 1 << 28),
+            (
+                encode_indexed(&[], 70_000_000, 1, &[0; 3], Some(&[0])),
+                70_000_000,
+            ),
+            (
+                encode_indexed_filtered(&[], 70_000_000, 1, &[0; 3], Some(&[0])),
+                70_000_001,
+            ),
+        ] {
+            assert_eq!(
+                result,
+                Err(Error::InvalidBufferLength {
+                    expected,
+                    actual: 0
+                })
+            );
+        }
+        assert!(matches!(
             encode_filtered(
                 &[],
                 i32::MAX as u32,
@@ -1572,11 +1577,34 @@ mod encoder_tests {
                 ColorType::Rgba,
                 BitDepth::Sixteen,
             ),
-            encode_indexed(&[], 70_000_000, 1, &[0; 3], Some(&[0])),
-            encode_indexed_filtered(&[], 70_000_000, 1, &[0; 3], Some(&[0])),
-        ] {
-            assert!(matches!(result, Err(Error::LimitExceeded { .. })));
+            Err(Error::LimitExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn encodes_images_above_decoder_limit() {
+        // Transparent indices decode to RGBA, so these 64 MiB of indices are just
+        // over MAX_DECODED_BYTES once decoded. 0.2.0 refused to encode them.
+        let (w, h) = (8193u32, 8192u32);
+        assert!(w as usize * h as usize * 4 > crate::MAX_DECODED_BYTES);
+        let rows = vec![0; (w as usize + 1) * h as usize];
+        let png = encode_indexed_filtered(&rows, w, h, &[0; 3], Some(&[0])).unwrap();
+        assert!(matches!(decode(&png), Err(Error::LimitExceeded { .. })));
+        // pnjet's decoder cannot be raised past its limit, so inflate the stream.
+        assert_eq!(png[16..24], [w.to_be_bytes(), h.to_be_bytes()].concat());
+        let mut idat = Vec::new();
+        let mut pos = PNG_SIG.len();
+        while pos < png.len() {
+            let len = u32::from_be_bytes(png[pos..pos + 4].try_into().unwrap()) as usize;
+            let chunk = &png[pos + 4..pos + 8 + len];
+            let crc = &png[pos + 8 + len..pos + 12 + len];
+            assert_eq!(crc, crc32fast::hash(chunk).to_be_bytes());
+            if chunk.starts_with(b"IDAT") {
+                idat.extend_from_slice(&chunk[4..]);
+            }
+            pos += 12 + len;
         }
+        assert_eq!(crate::inflate_zlib(&idat, rows.len()).unwrap(), rows);
     }
 
     #[test]
