@@ -1008,11 +1008,16 @@ fn write_png(
 }
 
 /// Release the compressor's worst-case reservation, so a small PNG doesn't hold
-/// an allocation the size of its scanlines. The realloc copies only the PNG, and
-/// is skipped when the spare capacity is already small (as for stored blocks).
+/// an allocation the size of its scanlines. The copy is only the PNG, and is
+/// skipped when the spare capacity is already small (as for stored blocks).
+/// If the copy cannot be allocated, the PNG keeps its larger buffer.
 fn trim_png(out: &mut Vec<u8>) {
     if out.capacity() - out.len() > out.len() / 8 + 64 {
-        out.shrink_to_fit();
+        let mut trimmed = Vec::new();
+        if trimmed.try_reserve_exact(out.len()).is_ok() {
+            trimmed.extend_from_slice(out);
+            *out = trimmed;
+        }
     }
 }
 
