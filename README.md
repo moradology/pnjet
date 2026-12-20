@@ -79,12 +79,14 @@ assert_eq!(decode(&png)?.pixels(), rgba);
   Use `encode_indexed_filtered` for prefiltered 8-bit palette indices.
   A reusable `Encoder` also accepts plain 16-bit samples and retains its
   Sub-filter scratch across calls, including on wasm32. Each PNG owns its
-  output buffer. Images must fit the decoder's compact output limit.
+  output buffer, trimmed to about its length. Encoding has no `MAX_DECODED_BYTES` cap: larger images
+  encode to valid PNGs that `pnjet`'s own decoder rejects.
 - **Errors** are a typed, `#[non_exhaustive]` `Error` enum (signature, header,
   dimensions, chunk, CRC, limit, deflate, buffer length, palette, …).
 - **`empty_transparent_png`** returns a fully transparent `size`×`size` RGBA
   PNG. Sizes 256 and 512 are cached after first use. It returns
-  `Error::InvalidDimensions` if `size == 0`.
+  `Error::InvalidDimensions` if `size == 0`, and `Error::LimitExceeded` if
+  the RGBA buffer it builds would exceed `MAX_DECODED_BYTES`.
 - **`dimensions`** reads width and height from the first 29 bytes of a PNG.
 
 ## Backends and targets
